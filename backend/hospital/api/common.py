@@ -1,0 +1,57 @@
+from django.db.models import Q
+from django.http import JsonResponse
+from django.utils import timezone
+from hospital.models import AuditLog, PatientConsent, UserProfile
+
+
+def json_response(data, status=200):
+    return JsonResponse(data, safe=False, status=status, json_dumps_params={'indent': 2})
+
+
+def get_request_user(request):
+    user = getattr(request, 'user', None)
+    if user and user.is_authenticated:
+        return getattr(user, 'profile', None)
+    return None
+
+
+def parse_body(request):
+    if hasattr(request, 'data'):
+        try:
+            payload = request.data
+            if isinstance(payload, dict):
+                return payload
+        except Exception:
+            pass
+    if request.body:
+        try:
+            return json.loads(request.body.decode('utf-8'))
+        except Exception:
+            return {}
+    return {}
+
+
+def patient_accessible_by_doctor(patient, profile):
+    return bool(
+        patient.assigned_doctor_id == profile.id
+        or PatientConsent.objects.filter(patient=patient, granted_to=profile, revoked_at__isnull=True)
+          .filter(Q(expires_at__isnull=True) | Q(expires_at__gt=timezone.now())).exists()
+    )
+
+
+def record_audit(request, action, resource_type, resource_id='', patient=None):
+    profile = get_request_user(request)
+    if profile:
+        AuditLog.objects.create(
+            actor=profile, patient=patient, action=action, resource_type=resource_type,
+            resource_id=str(resource_id), ip_address=request.META.get('REMOTE_ADDR')
+        )
+
+
+def patient_payload(patient, profile):
+    payload = patient.to_dict()
+    if profile and profile.role == 'receptionist':
+        for field in ('address', 'condition', 'blood_group', 'emergency_contact', 'allergies'):
+            payload.pop(field, None)
+        payload['condition'] = '—'
+    return payload

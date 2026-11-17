@@ -7,10 +7,10 @@ const ROLES = [
     title: 'Doctor Portal',
     roleLabel: 'Doctor',
     icon: 'pulse',
-    defaultUsername: 'dr.morgan',
-    defaultName: 'Dr. Emily Morgan',
+    defaultUsername: '',
+    defaultName: 'Doctor account',
     specialty: 'General Practitioner · MD',
-    avatarInitials: 'EM',
+    avatarInitials: 'DR',
     avatarTone: 'green',
     description: 'Review assigned patients, inspect chronological medical records, conduct consultations, and prescribe medications.',
     tagClass: 'role-badge-doctor',
@@ -20,10 +20,10 @@ const ROLES = [
     title: 'Reception Portal',
     roleLabel: 'Receptionist',
     icon: 'building',
-    defaultUsername: 'receptionist.alex',
-    defaultName: 'Alex Rivera',
+    defaultUsername: '',
+    defaultName: 'Front desk account',
     specialty: 'Front Desk Coordinator',
-    avatarInitials: 'AR',
+    avatarInitials: 'FD',
     avatarTone: 'peach',
     description: 'Handle patient registration, monitor waiting room queues, schedule appointments, and dispatch patients to physicians.',
     tagClass: 'role-badge-receptionist',
@@ -33,31 +33,35 @@ const ROLES = [
     title: 'Pharmacy Portal',
     roleLabel: 'Pharmacy Staff',
     icon: 'pill',
-    defaultUsername: 'pharma.sam',
-    defaultName: 'Sam Chen',
+    defaultUsername: '',
+    defaultName: 'Pharmacy account',
     specialty: 'Chief Dispensary Pharmacist',
-    avatarInitials: 'SC',
+    avatarInitials: 'PH',
     avatarTone: 'lavender',
     description: 'Maintain medicine inventory catalog, track stock thresholds & expiries, and fulfill doctor prescriptions safely.',
     tagClass: 'role-badge-pharmacist',
   },
 ];
 
-export function LoginPage({ onLogin, initialRole = 'doctor' }) {
+export function LoginPage({ onLogin, onRegister, initialRole = 'doctor' }) {
   const [selectedRoleKey, setSelectedRoleKey] = useState(initialRole);
   const activeRoleConfig = ROLES.find((r) => r.key === selectedRoleKey) || ROLES[0];
 
   const [username, setUsername] = useState(activeRoleConfig.defaultUsername);
-  const [password, setPassword] = useState('password123');
+  const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [registerMode, setRegisterMode] = useState(false);
+  const [patientName, setPatientName] = useState('');
+  const [patientAge, setPatientAge] = useState('');
+  const [patientGender, setPatientGender] = useState('Other');
 
   const handleRoleTabClick = (roleKey) => {
     setSelectedRoleKey(roleKey);
     const target = ROLES.find((r) => r.key === roleKey);
     if (target) {
       setUsername(target.defaultUsername);
-      setPassword('password123');
+      setPassword('');
       setError('');
     }
   };
@@ -71,11 +75,23 @@ export function LoginPage({ onLogin, initialRole = 'doctor' }) {
     try {
       await onLogin({
         username: userToSubmit,
-        password: password || 'password123',
+        password,
         role: roleToSubmit,
       });
     } catch (err) {
       setError(err.message || 'Authentication failed. Please verify credentials.');
+      setLoading(false);
+    }
+  };
+
+  const executeRegister = async (event) => {
+    event.preventDefault();
+    setLoading(true);
+    setError('');
+    try {
+      await onRegister({ username, password, name: patientName, age: Number(patientAge), gender: patientGender });
+    } catch (err) {
+      setError(err.message || 'Unable to create your account.');
       setLoading(false);
     }
   };
@@ -94,12 +110,12 @@ export function LoginPage({ onLogin, initialRole = 'doctor' }) {
             <span className="brand-mark"><span /><i /></span>
             <span className="brand-name">medi<span>sync</span><small>HEALTHCARE, IN HARMONY</small></span>
           </div>
-          <h2>Sign in to your Portal</h2>
-          <p>Select your operational role to access your dedicated workspace.</p>
+          <h2>{registerMode ? 'Create a patient account' : 'Sign in to your Portal'}</h2>
+          <p>{registerMode ? 'Create a secure account to review your records and manage doctor access.' : 'Select your portal and sign in with your account credentials.'}</p>
         </div>
 
         {/* Role Selection Tabs */}
-        <div className="login-role-tabs" role="tablist" aria-label="Portal Roles">
+        {!registerMode && <div className="login-role-tabs" role="tablist" aria-label="Portal Roles">
           {ROLES.map((role) => {
             const isActive = selectedRoleKey === role.key;
             return (
@@ -117,10 +133,10 @@ export function LoginPage({ onLogin, initialRole = 'doctor' }) {
               </button>
             );
           })}
-        </div>
+        </div>}
 
         {/* Role Preview & Description */}
-        <div className="demo-account-box">
+        {!registerMode && <div className="demo-account-box">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <Avatar initials={activeRoleConfig.avatarInitials} tone={activeRoleConfig.avatarTone} />
             <div>
@@ -131,11 +147,11 @@ export function LoginPage({ onLogin, initialRole = 'doctor' }) {
           <span className={`role-badge-pill ${activeRoleConfig.tagClass}`}>
             {activeRoleConfig.roleLabel}
           </span>
-        </div>
+        </div>}
 
-        <p style={{ margin: '0 0 16px', fontSize: 11, color: 'var(--ink-soft)', lineHeight: 1.5 }}>
+        {!registerMode && <p style={{ margin: '0 0 16px', fontSize: 11, color: 'var(--ink-soft)', lineHeight: 1.5 }}>
           {activeRoleConfig.description}
-        </p>
+        </p>}
 
         {error && (
           <div style={{ background: '#fdeded', color: '#c0392b', padding: '9px 12px', borderRadius: 7, fontSize: 11, marginBottom: 14 }}>
@@ -144,14 +160,17 @@ export function LoginPage({ onLogin, initialRole = 'doctor' }) {
         )}
 
         {/* Credentials Form */}
-        <form className="login-form" onSubmit={handleSubmit}>
+        <form className="login-form" onSubmit={registerMode ? executeRegister : handleSubmit}>
+          {registerMode && <label>Full name<input value={patientName} onChange={(e) => setPatientName(e.target.value)} required autoComplete="name" /></label>}
+          {registerMode && <div className="form-row"><label>Age<input type="number" min="1" max="130" value={patientAge} onChange={(e) => setPatientAge(e.target.value)} required /></label><label>Gender<select value={patientGender} onChange={(e) => setPatientGender(e.target.value)}><option>Other</option><option>Female</option><option>Male</option></select></label></div>}
           <label>
-            Username or Email
+            {registerMode ? 'Username' : 'Username'}
             <input
               type="text"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              placeholder="Username"
+              placeholder="Choose a username"
+              autoComplete="username"
               required
             />
           </label>
@@ -162,28 +181,19 @@ export function LoginPage({ onLogin, initialRole = 'doctor' }) {
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="••••••••"
+              placeholder="At least 10 characters"
+              autoComplete={registerMode ? 'new-password' : 'current-password'}
+              minLength={registerMode ? 10 : undefined}
               required
             />
           </label>
 
           <button type="submit" className="login-submit-btn" disabled={loading}>
-            {loading ? 'Authenticating...' : `Enter ${activeRoleConfig.title}`} <Icon name="arrow" size={15} />
+            {loading ? (registerMode ? 'Creating account...' : 'Authenticating...') : registerMode ? 'Create patient account' : `Enter ${activeRoleConfig.title}`} <Icon name="arrow" size={15} />
           </button>
         </form>
 
-        {/* Quick Demo Access Button */}
-        <div style={{ marginTop: 12, textAlign: 'center' }}>
-          <button
-            type="button"
-            className="soft-button"
-            style={{ width: '100%', height: 36, fontSize: 11 }}
-            disabled={loading}
-            onClick={() => executeLogin(activeRoleConfig.defaultUsername, activeRoleConfig.key)}
-          >
-            <Icon name="check" size={14} /> Quick Demo Access as {activeRoleConfig.defaultName}
-          </button>
-        </div>
+        <button type="button" className="text-button" onClick={() => { setRegisterMode(!registerMode); setError(''); setPassword(''); }}> {registerMode ? 'Back to sign in' : 'Create a patient account'}</button>
 
         <div className="login-footer-note">
           <span>Protected Healthcare Information System · Role-Based Access Control Active</span>

@@ -1,0 +1,602 @@
+from datetime import datetime
+import secrets
+from django.db import transaction
+from django.db.models import Q
+from django.http import HttpResponseNotAllowed
+from django.utils import timezone
+from django.views.decorators.csrf import csrf_exempt
+from hospital.models import (UserProfile, Patient, DoctorAssignment, Appointment, Consultation, Medicine, Prescription, PrescriptionItem, PatientConsent)
+from hospital.serializers import PatientRegistrationSerializer, AppointmentInputSerializer, ConsultationInputSerializer, PrescriptionInputSerializer
+from hospital.api.common import json_response, get_request_user, parse_body, patient_accessible_by_doctor, record_audit, patient_payload
+
+
+def reception_overview(request):
+    today = timezone.now().date()
+    total_patients = Patient.objects.count()
+    today_appointments = Appointment.objects.filter(date=today)
+    checked_in = today_appointments.filter(status='In progress').count()
+    waiting = today_appointments.filter(status='Waiting').count()
+    completed = today_appointments.filter(status='Completed').count()
+    scheduled = today_appointments.count()
+
+    return json_response({
+        'total_patients': total_patients,
+        'checked_in': checked_in,
+        'waiting': waiting,
+        'completed': completed,
+        'scheduled_today': scheduled,
+    })
+
+
+@csrf_exempt
+def patients_list_create(request):
+    if request.method == 'GET':
+        q = request.GET.get('q', '').strip()
+        doctor_id = request.GET.get('doctor_id')
+
+        qs = Patient.objects.all().select_related('assigned_doctor')
+        req_user = get_request_user(request)
+        if req_user and req_user.role == 'doctor':
+            qs = qs.filter(
+                Q(assigned_doctor=req_user)
+                | (Q(consents__granted_to=req_user, consents__revoked_at__isnull=True)
+                   & (Q(consents__expires_at__isnull=True) | Q(consents__expires_at__gt=timezone.now())))
+            ).distinct()
+        elif req_user and req_user.role == 'patient':
+            qs = qs.filter(user=req_user.user)
+        if q:
+            qs = qs.filter(
+                Q(name__icontains=q) |
+                Q(patient_id__icontains=q) |
+                Q(phone__icontains=q)
+            )
+        if doctor_id:
+            qs = qs.filter(assigned_doctor_id=doctor_id)
+
+        qs = qs.order_by('-created_at')
+        return json_response([patient_payload(p, req_user) for p in qs])
+
+    elif request.method == 'POST':
+        # Receptionist or admin role check
+        req_user = get_request_user(request)
+        if req_user and req_user.role not in ['receptionist', 'doctor']:
+            return json_response({'error': 'Permission denied: Only receptionists can register patients'}, status=403)
+
+        serializer = PatientRegistrationSerializer(data=parse_body(request))
+        if not serializer.is_valid():
+            return json_response({'error': serializer.errors}, status=400)
+        data = serializer.validated_data
+        name = data['name'].strip()
+
+        # Generate unique patient ID: PT-XXXX
+        last_patient = Patient.objects.order_by('-id').first()
+        next_num = 2082 if not last_patient else (2080 + last_patient.id + 1)
+        patient_id = data.get('patient_id') or f"PT-{next_num}"
+
+        doctor = None
+        doc_id = data.get('doctor_id') or data.get('assigned_doctor_id')
+        if doc_id:
+            doctor = UserProfile.objects.filter(id=doc_id, role='doctor').first()
+
+        tones = ['rose', 'peach', 'lavender', 'blue', 'green', 'yellow']
+        tone = data.get('tone') or tones[next_num % len(tones)]
+
+        patient = Patient.objects.create(
+            patient_id=patient_id,
+            name=name,
+            tone=tone,
+            age=int(data.get('age', 30)),
+            gender=data.get('gender', 'Other'),
+            phone=data.get('phone', ''),
+            email=data.get('email', ''),
+            address=data.get('address', ''),
+            condition=data.get('condition', 'General checkup'),
+            blood_group=data.get('blood_group', ''),
+            emergency_contact=data.get('emergency_contact', ''),
+            allergies=data.get('allergies', ''),
+            assigned_doctor=doctor,
+            assigned_at=timezone.now() if doctor else None,
+        )
+
+        if doctor:
+            DoctorAssignment.objects.create(
+                patient=patient,
+                doctor=doctor,
+                assigned_by=req_user if req_user else None,
+                status='Active',
+                notes='Initial assignment on registration'
+            )
+
+        return json_response(patient.to_dict(), status=201)
+
+    return HttpResponseNotAllowed(['GET', 'POST'])
+
+
+@csrf_exempt
+def patient_detail(request, patient_id):
+    patient = Patient.objects.filter(Q(patient_id=patient_id) | Q(id__iexact=patient_id if patient_id.isdigit() else 0)).first()
+    if not patient:
+        return json_response({'error': 'Patient not found'}, status=404)
+
+    if request.method == 'GET':
+        req_user = get_request_user(request)
+        if req_user and req_user.role == 'doctor' and not patient_accessible_by_doctor(patient, req_user):
+            return json_response({'error': 'You do not have assigned or consented access to this patient.'}, status=403)
+        if req_user and req_user.role == 'patient' and patient.user_id != req_user.user_id:
+            return json_response({'error': 'Patient record not found.'}, status=404)
+        if req_user and req_user.role in ['doctor', 'patient']:
+            record_audit(request, 'READ_PATIENT_RECORD', 'Patient', patient.patient_id, patient)
+        data = patient_payload(patient, req_user)
+        data['assignment_history'] = [a.to_dict() for a in patient.assignment_history.order_by('-assigned_at')]
+        return json_response(data)
+
+    elif request.method in ['PUT', 'PATCH']:
+        req_user = get_request_user(request)
+        if not req_user or req_user.role not in ['receptionist', 'doctor', 'patient']:
+            return json_response({'error': 'Permission denied: Cannot modify patient information'}, status=403)
+        if req_user.role == 'doctor' and not patient_accessible_by_doctor(patient, req_user):
+            return json_response({'error': 'You do not have assigned or consented access to this patient.'}, status=403)
+        if req_user.role == 'patient' and patient.user_id != req_user.user_id:
+            return json_response({'error': 'Patient record not found.'}, status=404)
+
+        data = parse_body(request)
+        serializer = PatientRegistrationSerializer(data=data, partial=True)
+        if not serializer.is_valid():
+            return json_response({'error': serializer.errors}, status=400)
+        editable = ['name', 'age', 'gender', 'phone', 'email', 'address'] if req_user.role == 'patient' else ['name', 'age', 'gender', 'phone', 'email', 'address', 'condition', 'blood_group', 'emergency_contact', 'allergies']
+        for field, value in serializer.validated_data.items():
+            if field in editable:
+                setattr(patient, field, value)
+        patient.save()
+        record_audit(request, 'UPDATE_PATIENT_RECORD', 'Patient', patient.patient_id, patient)
+        return json_response(patient_payload(patient, req_user))
+
+    return HttpResponseNotAllowed(['GET', 'PUT', 'PATCH'])
+
+
+@csrf_exempt
+def patient_assign_doctor(request, patient_id):
+    if request.method != 'POST':
+        return HttpResponseNotAllowed(['POST'])
+
+    req_user = get_request_user(request)
+    if req_user and req_user.role not in ['receptionist', 'doctor']:
+        return json_response({'error': 'Permission denied: Only receptionists can assign doctors'}, status=403)
+
+    patient = Patient.objects.filter(Q(patient_id=patient_id) | Q(id__iexact=patient_id if patient_id.isdigit() else 0)).first()
+    if not patient:
+        return json_response({'error': 'Patient not found'}, status=404)
+
+    data = parse_body(request)
+    doctor_id = data.get('doctor_id')
+    notes = data.get('notes', 'Assigned from Reception Portal')
+
+    if not doctor_id:
+        return json_response({'error': 'Doctor ID is required for assignment'}, status=400)
+
+    doctor = UserProfile.objects.filter(id=doctor_id, role='doctor').first()
+    if not doctor:
+        return json_response({'error': 'Selected doctor not found or is not registered as a doctor'}, status=404)
+
+    # Previous active assignments mark as Reassigned
+    patient.assignment_history.filter(status='Active').update(status='Reassigned')
+
+    # Update patient
+    patient.assigned_doctor = doctor
+    patient.assigned_at = timezone.now()
+    patient.save()
+
+    # Record persistent assignment in database
+    assignment = DoctorAssignment.objects.create(
+        patient=patient,
+        doctor=doctor,
+        assigned_by=req_user if req_user else None,
+        status='Active',
+        notes=notes
+    )
+
+    return json_response({
+        'message': f"Successfully assigned {patient.name} to {doctor.title}",
+        'patient': patient_payload(patient, req_user),
+        'assignment': assignment.to_dict()
+    })
+
+
+@csrf_exempt
+def appointments_list_create(request):
+    if request.method == 'GET':
+        q = request.GET.get('q', '').strip()
+        doctor_id = request.GET.get('doctor_id')
+        patient_id = request.GET.get('patient_id')
+        date_str = request.GET.get('date')
+
+        qs = Appointment.objects.all().select_related('patient', 'doctor')
+        req_user = get_request_user(request)
+        if req_user and req_user.role == 'doctor':
+            qs = qs.filter(doctor=req_user)
+        if q:
+            qs = qs.filter(
+                Q(patient__name__icontains=q) |
+                Q(detail__icontains=q) |
+                Q(doctor__title__icontains=q)
+            )
+        if doctor_id:
+            qs = qs.filter(doctor_id=doctor_id)
+        if patient_id:
+            qs = qs.filter(patient__patient_id=patient_id)
+        if date_str:
+            try:
+                target_date = datetime.strptime(date_str, '%Y-%m-%d').date()
+                qs = qs.filter(date=target_date)
+            except ValueError:
+                pass
+
+        qs = qs.order_by('-date', 'time')
+        return json_response([a.to_dict() for a in qs])
+
+    elif request.method == 'POST':
+        serializer = AppointmentInputSerializer(data=parse_body(request))
+        if not serializer.is_valid():
+            return json_response({'error': serializer.errors}, status=400)
+        data = serializer.validated_data
+        req_user = get_request_user(request)
+        patient_name = data.get('patient', '').strip()
+        patient_id_val = data.get('patient_id')
+        time_val = data['time'].strftime('%I:%M %p')
+
+        if not patient_name and not patient_id_val:
+            return json_response({'error': 'Patient name or ID is required'}, status=400)
+        if not time_val:
+            return json_response({'error': 'Appointment time is required'}, status=400)
+
+        # Find or create patient
+        patient = None
+        if patient_id_val:
+            patient = Patient.objects.filter(patient_id=patient_id_val).first()
+        if not patient and patient_name:
+            patient = Patient.objects.filter(name__iexact=patient_name).first()
+
+        if not patient:
+            return json_response({'error': 'Register the patient before scheduling an appointment.'}, status=404)
+
+        # Doctor
+        doctor = None
+        doc_id = data.get('doctor_id')
+        if req_user.role == 'doctor':
+            doctor = req_user
+            if not patient_accessible_by_doctor(patient, doctor):
+                return json_response({'error': 'You do not have assigned or consented access to this patient.'}, status=403)
+        elif doc_id:
+            doctor = UserProfile.objects.filter(id=doc_id, role='doctor').first()
+            if not doctor:
+                return json_response({'error': 'Selected doctor is not available.'}, status=404)
+        if not doctor and patient.assigned_doctor:
+            doctor = patient.assigned_doctor
+        if not doctor:
+            doctor = UserProfile.objects.filter(role='doctor').first()
+        if not doctor:
+            return json_response({'error': 'No doctor is available to schedule this appointment.'}, status=400)
+
+        appt_date = data.get('date', timezone.now().date())
+
+        reason = data.get('reason', 'Consultation')
+        detail = data.get('detail') or f"{reason} · {doctor.specialization if doctor else 'General medicine'}"
+
+        appointment = Appointment.objects.create(
+            patient=patient,
+            doctor=doctor,
+            date=appt_date,
+            time=time_val,
+            visit_type=reason,
+            detail=detail,
+            status=data.get('status', 'Confirmed'),
+            notes=data.get('notes', '')
+        )
+
+        return json_response(appointment.to_dict(), status=201)
+
+    return HttpResponseNotAllowed(['GET', 'POST'])
+
+
+@csrf_exempt
+def appointment_update_status(request, appt_id):
+    if request.method not in ['PATCH', 'PUT']:
+        return HttpResponseNotAllowed(['PATCH', 'PUT'])
+
+    appointment = Appointment.objects.filter(id=appt_id).first()
+    if not appointment:
+        return json_response({'error': 'Appointment not found'}, status=404)
+
+    req_user = get_request_user(request)
+    if req_user.role == 'doctor' and appointment.doctor_id != req_user.id:
+        return json_response({'error': 'You cannot update another doctor’s appointment.'}, status=403)
+
+    data = parse_body(request)
+    new_status = data.get('status')
+    valid_statuses = {key for key, _ in Appointment.STATUS_CHOICES}
+    if new_status not in valid_statuses:
+        return json_response({'error': 'A valid appointment status is required.'}, status=400)
+    appointment.status = new_status
+    appointment.save()
+    record_audit(request, 'UPDATE_APPOINTMENT_STATUS', 'Appointment', appointment.id, appointment.patient)
+
+    return json_response(appointment.to_dict())
+
+
+def doctor_dashboard(request):
+    req_user = get_request_user(request)
+    doctor = req_user
+    if not doctor:
+        return json_response({'error': 'Doctor profile not found'}, status=404)
+
+    today = timezone.now().date()
+    assigned_patients = doctor.assigned_patients.all()
+    total_assigned = assigned_patients.count()
+
+    today_appointments = doctor.appointments.filter(date=today)
+    upcoming_appointments = doctor.appointments.filter(
+        Q(date__gt=today) | Q(date=today, status__in=['Waiting', 'In progress', 'Confirmed'])
+    ).order_by('date', 'time')[:6]
+
+    recent_consultations = doctor.conducted_consultations.order_by('-consultation_date')[:5]
+
+    return json_response({
+        'doctor': doctor.to_dict(),
+        'total_assigned_patients': total_assigned,
+        'today_appointments_count': today_appointments.count(),
+        'upcoming_appointments': [a.to_dict() for a in upcoming_appointments],
+        'recent_consultations': [c.to_dict() for c in recent_consultations],
+    })
+
+
+def doctor_assigned_patients(request):
+    req_user = get_request_user(request)
+    doctor = req_user
+
+    q = request.GET.get('q', '').strip()
+    qs = doctor.assigned_patients.all() if doctor else Patient.objects.all()
+
+    if q:
+        qs = qs.filter(
+            Q(name__icontains=q) |
+            Q(patient_id__icontains=q)
+        )
+    return json_response([p.to_dict() for p in qs.order_by('-assigned_at', '-created_at')])
+
+
+def doctor_patient_history(request, patient_id):
+    patient = Patient.objects.filter(Q(patient_id=patient_id) | Q(id__iexact=patient_id if patient_id.isdigit() else 0)).first()
+    if not patient:
+        return json_response({'error': 'Patient not found'}, status=404)
+
+    req_user = get_request_user(request)
+    if req_user.role == 'doctor' and not patient_accessible_by_doctor(patient, req_user):
+        return json_response({'error': 'You do not have assigned or consented access to this patient.'}, status=403)
+    if req_user.role == 'patient' and patient.user_id != req_user.user_id:
+        return json_response({'error': 'Patient record not found.'}, status=404)
+    record_audit(request, 'READ_MEDICAL_HISTORY', 'Patient', patient.patient_id, patient)
+
+    consultations = patient.consultations.order_by('-consultation_date')
+    prescriptions = patient.prescriptions.order_by('-created_at')
+    appointments = patient.appointments.order_by('-date', '-created_at')
+
+    return json_response({
+        'patient': patient.to_dict(),
+        'consultations': [c.to_dict() for c in consultations],
+        'prescriptions': [p.to_dict() for p in prescriptions],
+        'appointments': [a.to_dict() for a in appointments],
+    })
+
+
+@csrf_exempt
+def patient_consents(request, patient_id):
+    profile = get_request_user(request)
+    patient = Patient.objects.filter(patient_id=patient_id, user=profile.user).first()
+    if not patient:
+        return json_response({'error': 'Patient record not found.'}, status=404)
+    if request.method == 'GET':
+        consents = patient.consents.select_related('granted_to').order_by('-granted_at')
+        return json_response([{
+            'id': consent.id, 'doctor': consent.granted_to.to_dict(), 'purpose': consent.purpose,
+            'granted_at': consent.granted_at.isoformat(), 'expires_at': consent.expires_at.isoformat() if consent.expires_at else None,
+            'revoked_at': consent.revoked_at.isoformat() if consent.revoked_at else None,
+        } for consent in consents])
+    data = parse_body(request)
+    doctor = UserProfile.objects.filter(id=data.get('doctor_id'), role='doctor').first()
+    purpose = str(data.get('purpose', '')).strip()
+    if not doctor or not purpose:
+        return json_response({'error': 'A valid doctor and consent purpose are required.'}, status=400)
+    expires_at = None
+    if data.get('expires_at'):
+        try:
+            expires_at = datetime.fromisoformat(data['expires_at'].replace('Z', '+00:00'))
+            if timezone.is_naive(expires_at):
+                expires_at = timezone.make_aware(expires_at)
+        except (ValueError, AttributeError):
+            return json_response({'error': 'expires_at must be an ISO-8601 timestamp.'}, status=400)
+    with transaction.atomic():
+        PatientConsent.objects.filter(
+            patient=patient, granted_to=doctor, purpose=purpose,
+            revoked_at__isnull=True, expires_at__lte=timezone.now()
+        ).update(revoked_at=timezone.now())
+        consent, _ = PatientConsent.objects.get_or_create(
+            patient=patient, granted_to=doctor, purpose=purpose, revoked_at__isnull=True,
+            defaults={'expires_at': expires_at}
+        )
+    record_audit(request, 'GRANT_PATIENT_CONSENT', 'PatientConsent', consent.id, patient)
+    return json_response({'id': consent.id, 'doctor': doctor.to_dict(), 'purpose': consent.purpose, 'expires_at': consent.expires_at.isoformat() if consent.expires_at else None}, status=201)
+
+
+@csrf_exempt
+def patient_consent_detail(request, patient_id, consent_id):
+    profile = get_request_user(request)
+    consent = PatientConsent.objects.filter(id=consent_id, patient__patient_id=patient_id, patient__user=profile.user, revoked_at__isnull=True).first()
+    if not consent:
+        return json_response({'error': 'Active consent not found.'}, status=404)
+    consent.revoked_at = timezone.now()
+    consent.save(update_fields=['revoked_at'])
+    record_audit(request, 'REVOKE_PATIENT_CONSENT', 'PatientConsent', consent.id, consent.patient)
+    return json_response({'message': 'Consent revoked.'})
+
+
+@csrf_exempt
+@transaction.atomic
+def doctor_create_consultation(request):
+    if request.method != 'POST':
+        return HttpResponseNotAllowed(['POST'])
+
+    req_user = get_request_user(request)
+    if not req_user or req_user.role != 'doctor':
+        return json_response({'error': 'Permission denied: Only doctors can create consultation records'}, status=403)
+
+    doctor = req_user
+    serializer = ConsultationInputSerializer(data=parse_body(request))
+    if not serializer.is_valid():
+        return json_response({'error': serializer.errors}, status=400)
+    data = serializer.validated_data
+
+    patient_id_val = data.get('patient_id')
+    patient = Patient.objects.filter(Q(patient_id=patient_id_val) | Q(id__iexact=patient_id_val if str(patient_id_val).isdigit() else 0)).first()
+    if not patient:
+        return json_response({'error': 'Patient not found'}, status=404)
+    if not patient_accessible_by_doctor(patient, doctor):
+        return json_response({'error': 'You do not have assigned or consented access to this patient.'}, status=403)
+
+    medication_items = []
+    for item in data.get('prescriptions', []):
+        medicine = Medicine.objects.filter(id=item.get('medicine_id')).first() if item.get('medicine_id') else None
+        if not medicine and item.get('medicine_name'):
+            medicine = Medicine.objects.filter(name__iexact=item['medicine_name']).first()
+        if not medicine:
+            return json_response({'error': 'One or more selected medicines could not be found.'}, status=400)
+        medication_items.append((medicine, item))
+
+    diagnosis = data.get('diagnosis', '').strip()
+    if not diagnosis:
+        return json_response({'error': 'Diagnosis is required'}, status=400)
+
+    appointment = None
+    if data.get('appointment_id'):
+        appointment = Appointment.objects.filter(id=data['appointment_id'], doctor=doctor, patient=patient).first()
+        if not appointment:
+            return json_response({'error': 'Appointment not found for this patient and doctor.'}, status=404)
+        if appointment:
+            appointment.status = 'Completed'
+            appointment.save()
+
+    # Update patient condition to latest diagnosis
+    patient.condition = diagnosis
+    patient.save()
+
+    # Create consultation record (historical, never overwrites)
+    consultation = Consultation.objects.create(
+        patient=patient,
+        doctor=doctor,
+        appointment=appointment,
+        symptoms=data.get('symptoms', ''),
+        diagnosis=diagnosis,
+        treatment=data.get('treatment', ''),
+        notes=data.get('notes', ''),
+        vitals=data.get('vitals', {}),
+    )
+    record_audit(request, 'CREATE_CONSULTATION', 'Consultation', consultation.id, patient)
+
+    # If prescriptions attached, create them
+    prescribed_items = data.get('prescriptions', [])
+    created_prescription = None
+    if prescribed_items:
+        rx_num = f"RX-{timezone.now().year}-{secrets.token_hex(5).upper()}"
+
+        created_prescription = Prescription.objects.create(
+            prescription_number=rx_num,
+            patient=patient,
+            doctor=doctor,
+            consultation=consultation,
+            notes=data.get('prescription_notes', 'Follow dosage instructions carefully.'),
+            status='Pending'
+        )
+
+        for medicine, item in medication_items:
+            PrescriptionItem.objects.create(
+                prescription=created_prescription,
+                medicine=medicine,
+                dosage=item.get('dosage', '1 tablet'),
+                frequency=item.get('frequency', 'Once daily'),
+                duration=item.get('duration', '7 days'),
+                quantity_prescribed=item.get('quantity_prescribed', item.get('quantity', 10)),
+                instructions=item.get('instructions', '')
+            )
+
+    result = consultation.to_dict()
+    if created_prescription:
+        result['prescription'] = created_prescription.to_dict()
+    return json_response(result, status=201)
+
+
+@csrf_exempt
+def doctor_prescriptions_list_create(request):
+    if request.method == 'GET':
+        patient_id = request.GET.get('patient_id')
+        doctor_id = request.GET.get('doctor_id')
+        status = request.GET.get('status')
+
+        qs = Prescription.objects.filter(doctor=get_request_user(request)).select_related('patient', 'doctor')
+        if patient_id:
+            qs = qs.filter(patient__patient_id=patient_id)
+        if doctor_id:
+            qs = qs.filter(doctor_id=doctor_id)
+        if status:
+            qs = qs.filter(status=status)
+
+        return json_response([p.to_dict() for p in qs.order_by('-created_at')])
+
+    elif request.method == 'POST':
+        req_user = get_request_user(request)
+        doctor = req_user
+        serializer = PrescriptionInputSerializer(data=parse_body(request))
+        if not serializer.is_valid():
+            return json_response({'error': serializer.errors}, status=400)
+        data = serializer.validated_data
+
+        patient_id_val = data.get('patient_id')
+        patient = Patient.objects.filter(Q(patient_id=patient_id_val) | Q(id__iexact=patient_id_val if str(patient_id_val).isdigit() else 0)).first()
+        if not patient:
+            return json_response({'error': 'Patient not found'}, status=404)
+        if not patient_accessible_by_doctor(patient, doctor):
+            return json_response({'error': 'You do not have assigned or consented access to this patient.'}, status=403)
+
+        items_data = data.get('items', [])
+        resolved_items = []
+        for item in items_data:
+            medicine = Medicine.objects.filter(id=item.get('medicine_id')).first() if item.get('medicine_id') else None
+            if not medicine and item.get('medicine_name'):
+                medicine = Medicine.objects.filter(name__iexact=item['medicine_name']).first()
+            if not medicine:
+                return json_response({'error': 'One or more selected medicines could not be found.'}, status=400)
+            resolved_items.append((medicine, item))
+
+        rx_num = f"RX-{timezone.now().year}-{secrets.token_hex(5).upper()}"
+
+        rx = Prescription.objects.create(
+            prescription_number=rx_num,
+            patient=patient,
+            doctor=doctor,
+            notes=data.get('notes', ''),
+            status='Pending'
+        )
+        record_audit(request, 'CREATE_PRESCRIPTION', 'Prescription', rx.id, patient)
+
+        for medicine, item in resolved_items:
+            PrescriptionItem.objects.create(
+                prescription=rx,
+                medicine=medicine,
+                dosage=item.get('dosage', '1 tablet'),
+                frequency=item.get('frequency', 'Once daily'),
+                duration=item.get('duration', '7 days'),
+                quantity_prescribed=item.get('quantity_prescribed', item.get('quantity', 10)),
+                instructions=item.get('instructions', '')
+            )
+
+        return json_response(rx.to_dict(), status=201)
+
+    return HttpResponseNotAllowed(['GET', 'POST'])

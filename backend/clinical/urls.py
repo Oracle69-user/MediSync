@@ -1,0 +1,27 @@
+from django.urls import path
+from rest_framework.decorators import api_view
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import extend_schema
+from . import views
+
+
+def endpoint(view, methods, request=None):
+    wrapped = api_view(methods)(view)
+    return extend_schema(methods=methods, request=request, responses={200: OpenApiTypes.ANY, 201: OpenApiTypes.ANY})(wrapped)
+
+
+urlpatterns = [
+    path('reception/overview/', endpoint(views.reception_overview, ['GET']), name='reception_overview'),
+    path('patients/', endpoint(views.patients_list_create, ['GET', 'POST']), name='patients_list_create'),
+    path('patients/<str:patient_id>/', endpoint(views.patient_detail, ['GET', 'PUT', 'PATCH']), name='patient_detail'),
+    path('patients/<str:patient_id>/assign-doctor/', endpoint(views.patient_assign_doctor, ['POST']), name='patient_assign_doctor'),
+    path('patients/<str:patient_id>/consents/', endpoint(views.patient_consents, ['GET', 'POST']), name='patient_consents'),
+    path('patients/<str:patient_id>/consents/<int:consent_id>/', endpoint(views.patient_consent_detail, ['DELETE']), name='patient_consent_detail'),
+    path('appointments/', endpoint(views.appointments_list_create, ['GET', 'POST']), name='appointments_list_create'),
+    path('appointments/<int:appt_id>/status/', endpoint(views.appointment_update_status, ['PATCH', 'PUT']), name='appointment_update_status'),
+    path('doctor/dashboard/', endpoint(views.doctor_dashboard, ['GET']), name='doctor_dashboard'),
+    path('doctor/assigned-patients/', endpoint(views.doctor_assigned_patients, ['GET']), name='doctor_assigned_patients'),
+    path('doctor/patients/<str:patient_id>/history/', endpoint(views.doctor_patient_history, ['GET']), name='doctor_patient_history'),
+    path('doctor/consultations/', endpoint(views.doctor_create_consultation, ['POST']), name='doctor_create_consultation'),
+    path('doctor/prescriptions/', endpoint(views.doctor_prescriptions_list_create, ['GET', 'POST']), name='doctor_prescriptions_list_create'),
+]

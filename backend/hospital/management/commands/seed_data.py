@@ -1,18 +1,22 @@
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.contrib.auth.models import User
 from django.utils import timezone
 from datetime import timedelta, date
 from decimal import Decimal
+import os
 
 from hospital.models import (
     UserProfile, Patient, DoctorAssignment, Appointment,
-    Consultation, Medicine, StockTransaction, Prescription, PrescriptionItem, AuthToken
+    Consultation, Medicine, StockTransaction, Prescription, PrescriptionItem
 )
 
 class Command(BaseCommand):
     help = 'Seeds initial realistic healthcare management system database records'
 
     def handle(self, *args, **options):
+        seed_password = os.environ.get('MEDISYNC_SEED_PASSWORD')
+        if not seed_password or len(seed_password) < 12:
+            raise CommandError('Set MEDISYNC_SEED_PASSWORD to a unique password of at least 12 characters before seeding demo staff.')
         self.stdout.write("Seeding healthcare database...")
 
         # 1. Seed Users & Profiles
@@ -66,7 +70,7 @@ class Command(BaseCommand):
         profiles = {}
         for u in users_meta:
             user_obj, _ = User.objects.get_or_create(username=u['username'], defaults={'email': f"{u['username']}@greenvalleymed.com"})
-            user_obj.set_password('password123')
+            user_obj.set_password(seed_password)
             user_obj.save()
 
             profile, _ = UserProfile.objects.update_or_create(
@@ -83,8 +87,6 @@ class Command(BaseCommand):
                 }
             )
             profiles[u['username']] = profile
-            # Generate stable auth token for each
-            AuthToken.objects.get_or_create(key=f"token-{u['username']}", user=user_obj)
 
         doc_morgan = profiles['dr.morgan']
         doc_vance = profiles['dr.vance']

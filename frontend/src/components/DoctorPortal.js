@@ -72,7 +72,7 @@ export function DoctorPortal({
             <span className="stat-icon peach"><Icon name="file" /></span>
             <span className="stat-note">Pacing</span>
           </div>
-          <div className="stat-number">{dashboard?.avg_consultation_time?.replace(' min', '') ?? '18'}<span className="stat-unit"> min</span></div>
+          <div className="stat-number">{dashboard?.avg_consultation_time?.replace(' min', '') ?? '—'}{dashboard?.avg_consultation_time && <span className="stat-unit"> min</span>}</div>
           <div className="stat-label">Avg. consultation <span>per encounter</span></div>
           <div className="stat-spark spark-c"><i /><i /><i /><i /><i /><i /><i /><i /></div>
         </article>
@@ -82,7 +82,7 @@ export function DoctorPortal({
             <span className="stat-icon sky"><Icon name="heart" /></span>
             <span className="trend">↗ High</span>
           </div>
-          <div className="stat-number">{dashboard?.satisfaction_rate ?? '94.8%'}</div>
+          <div className="stat-number">{dashboard?.satisfaction_rate ?? '—'}</div>
           <div className="stat-label">Patient satisfaction <span>last 30 days</span></div>
           <div className="stat-spark spark-d"><i /><i /><i /><i /><i /><i /><i /><i /></div>
         </article>

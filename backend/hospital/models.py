@@ -1,14 +1,15 @@
-import secrets
 from django.db import models
 from django.contrib.auth.models import User
 from django.utils import timezone
 from datetime import timedelta
+from .fields import EncryptedTextField
 
 class UserProfile(models.Model):
     ROLE_CHOICES = [
         ('receptionist', 'Receptionist'),
         ('doctor', 'Doctor'),
         ('pharmacist', 'Pharmacy Staff'),
+        ('patient', 'Patient'),
     ]
 
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='profile')
@@ -25,7 +26,7 @@ class UserProfile(models.Model):
         return f"{self.title} ({self.get_role_display()})"
 
     def to_dict(self):
-        return {
+        data = {
             'id': self.id,
             'username': self.user.username,
             'title': self.title,
@@ -37,20 +38,14 @@ class UserProfile(models.Model):
             'avatar_tone': self.avatar_tone,
             'is_available': self.is_available,
         }
-
-
-class AuthToken(models.Model):
-    key = models.CharField(max_length=64, primary_key=True)
-    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='auth_tokens')
-    created_at = models.DateTimeField(auto_now_add=True)
-
-    @classmethod
-    def generate(cls, user):
-        token_key = secrets.token_hex(32)
-        return cls.objects.create(key=token_key, user=user)
+        if self.role == 'patient':
+            patient_record = getattr(self.user, 'patient_record', None)
+            data['patient_id'] = patient_record.patient_id if patient_record else None
+        return data
 
 
 class Patient(models.Model):
+    user = models.OneToOneField(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='patient_record')
     patient_id = models.CharField(max_length=20, unique=True) # e.g. PT-2081
     name = models.CharField(max_length=150)
     initials = models.CharField(max_length=5, blank=True)
@@ -59,11 +54,11 @@ class Patient(models.Model):
     gender = models.CharField(max_length=20) # Female, Male, Other
     phone = models.CharField(max_length=30, blank=True)
     email = models.EmailField(blank=True)
-    address = models.TextField(blank=True)
-    condition = models.CharField(max_length=200, blank=True) # Primary complaint/condition
+    address = EncryptedTextField(blank=True)
+    condition = EncryptedTextField(blank=True) # Latest reported condition; encrypted at rest
     blood_group = models.CharField(max_length=10, blank=True)
-    emergency_contact = models.CharField(max_length=100, blank=True)
-    allergies = models.TextField(blank=True)
+    emergency_contact = EncryptedTextField(blank=True)
+    allergies = EncryptedTextField(blank=True)
     assigned_doctor = models.ForeignKey(
         UserProfile,
         null=True,
@@ -74,6 +69,9 @@ class Patient(models.Model):
     assigned_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.CheckConstraint(condition=models.Q(age__gte=0, age__lte=130), name='patient_age_valid')]
 
     def save(self, *args, **kwargs):
         if not self.initials and self.name:
@@ -177,10 +175,10 @@ class Consultation(models.Model):
     doctor = models.ForeignKey(UserProfile, on_delete=models.CASCADE, related_name='consultations')
     appointment = models.ForeignKey(Appointment, null=True, blank=True, on_delete=models.SET_NULL, related_name='consultations')
     consultation_date = models.DateTimeField(default=timezone.now)
-    symptoms = models.TextField(blank=True)
-    diagnosis = models.TextField()
-    treatment = models.TextField(blank=True)
-    notes = models.TextField(blank=True)
+    symptoms = EncryptedTextField(blank=True)
+    diagnosis = EncryptedTextField()
+    treatment = EncryptedTextField(blank=True)
+    notes = EncryptedTextField(blank=True)
     vitals = models.JSONField(default=dict, blank=True) # e.g. {"bp": "120/80", "pulse": "72", "temp": "98.6"}
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -217,8 +215,16 @@ class Medicine(models.Model):
     expiry_date = models.DateField()
     batch_number = models.CharField(max_length=50, blank=True)
     supplier = models.CharField(max_length=150, blank=True)
+    pharmacy = models.ForeignKey('Pharmacy', null=True, blank=True, on_delete=models.PROTECT, related_name='inventory')
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=models.Q(stock__gte=0), name='medicine_stock_nonnegative'),
+            models.CheckConstraint(condition=models.Q(min_threshold__gte=0), name='medicine_threshold_nonnegative'),
+            models.CheckConstraint(condition=models.Q(unit_price__gte=0), name='medicine_price_nonnegative'),
+        ]
 
     @property
     def is_expired(self):
@@ -340,9 +346,15 @@ class PrescriptionItem(models.Model):
     dosage = models.CharField(max_length=100) # e.g. "500mg"
     frequency = models.CharField(max_length=100) # e.g. "1 capsule, 3 times daily"
     duration = models.CharField(max_length=100) # e.g. "7 days"
-    quantity_prescribed = models.IntegerField(default=1)
-    quantity_dispensed = models.IntegerField(default=0)
+    quantity_prescribed = models.PositiveIntegerField(default=1)
+    quantity_dispensed = models.PositiveIntegerField(default=0)
     instructions = models.TextField(blank=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=models.Q(quantity_prescribed__gt=0), name='rx_item_quantity_positive'),
+            models.CheckConstraint(condition=models.Q(quantity_dispensed__lte=models.F('quantity_prescribed')), name='rx_item_dispensed_within_prescribed'),
+        ]
 
     def to_dict(self):
         return {
@@ -359,3 +371,86 @@ class PrescriptionItem(models.Model):
             'current_stock': self.medicine.stock,
             'is_available': self.medicine.stock >= self.quantity_prescribed,
         }
+
+
+class Pharmacy(models.Model):
+    name = models.CharField(max_length=150)
+    license_number = models.CharField(max_length=80, unique=True)
+    phone = models.CharField(max_length=30, blank=True)
+    address = models.TextField(blank=True)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return self.name
+
+
+class PatientConsent(models.Model):
+    patient = models.ForeignKey(Patient, on_delete=models.CASCADE, related_name='consents')
+    granted_to = models.ForeignKey(UserProfile, on_delete=models.CASCADE, related_name='patient_consents')
+    purpose = models.CharField(max_length=250)
+    granted_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField(null=True, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['patient', 'granted_to', 'purpose'], condition=models.Q(revoked_at__isnull=True), name='uniq_active_patient_consent')]
+
+    @property
+    def is_active(self):
+        return self.revoked_at is None and (self.expires_at is None or self.expires_at > timezone.now())
+
+
+class MedicalReport(models.Model):
+    patient = models.ForeignKey(Patient, on_delete=models.CASCADE, related_name='reports')
+    uploaded_by = models.ForeignKey(UserProfile, on_delete=models.PROTECT, related_name='uploaded_reports')
+    title = models.CharField(max_length=180)
+    report_type = models.CharField(max_length=80)
+    storage_key = models.CharField(max_length=500)
+    recorded_at = models.DateTimeField(default=timezone.now)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class AuditLog(models.Model):
+    actor = models.ForeignKey(UserProfile, null=True, blank=True, on_delete=models.SET_NULL, related_name='audit_events')
+    patient = models.ForeignKey(Patient, null=True, blank=True, on_delete=models.SET_NULL, related_name='audit_events')
+    action = models.CharField(max_length=80)
+    resource_type = models.CharField(max_length=80)
+    resource_id = models.CharField(max_length=80, blank=True)
+    ip_address = models.GenericIPAddressField(null=True, blank=True)
+    metadata = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class MedicinePurchase(models.Model):
+    STATUS_CHOICES = [('Draft', 'Draft'), ('Received', 'Received'), ('Cancelled', 'Cancelled')]
+    pharmacy = models.ForeignKey(Pharmacy, on_delete=models.PROTECT, related_name='purchases')
+    created_by = models.ForeignKey(UserProfile, on_delete=models.PROTECT, related_name='medicine_purchases')
+    reference = models.CharField(max_length=80, unique=True)
+    supplier = models.CharField(max_length=150)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='Draft')
+    created_at = models.DateTimeField(auto_now_add=True)
+    received_at = models.DateTimeField(null=True, blank=True)
+
+
+class MedicinePurchaseItem(models.Model):
+    purchase = models.ForeignKey(MedicinePurchase, on_delete=models.CASCADE, related_name='items')
+    medicine = models.ForeignKey(Medicine, on_delete=models.PROTECT, related_name='purchase_items')
+    quantity = models.PositiveIntegerField()
+    unit_cost = models.DecimalField(max_digits=10, decimal_places=2)
+
+
+class MedicineOrder(models.Model):
+    STATUS_CHOICES = [('Pending', 'Pending'), ('Paid', 'Paid'), ('Fulfilled', 'Fulfilled'), ('Cancelled', 'Cancelled')]
+    patient = models.ForeignKey(Patient, on_delete=models.PROTECT, related_name='medicine_orders')
+    pharmacy = models.ForeignKey(Pharmacy, on_delete=models.PROTECT, related_name='orders')
+    prescription = models.ForeignKey(Prescription, null=True, blank=True, on_delete=models.PROTECT, related_name='orders')
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='Pending')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class MedicineOrderItem(models.Model):
+    order = models.ForeignKey(MedicineOrder, on_delete=models.CASCADE, related_name='items')
+    medicine = models.ForeignKey(Medicine, on_delete=models.PROTECT, related_name='order_items')
+    quantity = models.PositiveIntegerField()
+    unit_price = models.DecimalField(max_digits=10, decimal_places=2)

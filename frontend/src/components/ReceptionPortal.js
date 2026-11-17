@@ -10,7 +10,6 @@ export function ReceptionPortal({
   onOpenAddPatient,
   onOpenAssignDoctor,
   onOpenNewAppointment,
-  onOpenMedicalHistory,
   onUpdateAppointmentStatus,
   notify,
 }) {
@@ -33,7 +32,7 @@ export function ReceptionPortal({
         </span>
         <div>
           <span className="section-kicker">FRONT DESK · MAIN LOBBY</span>
-          <h3>Good morning, Alex</h3>
+          <h3>Good morning, front desk</h3>
           <p>Coordinate patient arrivals, streamline physician triage, and manage the clinic schedule.</p>
         </div>
         <span className="availability">
@@ -48,17 +47,17 @@ export function ReceptionPortal({
             <span className="stat-icon mint"><Icon name="users" /></span>
             <span className="stat-note">Right now</span>
           </div>
-          <div className="stat-number">{String(overview?.checked_in ?? 8).padStart(2, '0')}</div>
+          <div className="stat-number">{String(overview?.checked_in ?? 0).padStart(2, '0')}</div>
           <div className="stat-label">Patients checked in</div>
         </article>
 
         <article className="stat-card">
           <div className="stat-top">
             <span className="stat-icon lilac"><Icon name="clock" /></span>
-            <span className="trend">On track</span>
+          <span className="stat-note">Today</span>
           </div>
-          <div className="stat-number">{overview?.avg_wait_time ? overview.avg_wait_time.replace(' min', '') : '12'}<span className="stat-unit"> min</span></div>
-          <div className="stat-label">Average wait time</div>
+          <div className="stat-number">{overview?.avg_wait_time ?? '—'}{overview?.avg_wait_time && <span className="stat-unit"> min</span>}</div>
+          <div className="stat-label">Average wait time <span>not available</span></div>
         </article>
 
         <article className="stat-card">
@@ -66,7 +65,7 @@ export function ReceptionPortal({
             <span className="stat-icon peach"><Icon name="calendar" /></span>
             <span className="stat-note">Today</span>
           </div>
-          <div className="stat-number">{String(overview?.scheduled_today ?? appointments.length).padStart(2, '0')}</div>
+          <div className="stat-number">{String(overview?.scheduled_today ?? 0).padStart(2, '0')}</div>
           <div className="stat-label">Scheduled visits</div>
         </article>
 
@@ -175,7 +174,7 @@ export function ReceptionPortal({
 
           <div className="filter-strip">
             <span><Icon name="users" size={16} /> All registered patients</span>
-            <span>Green Valley Medical Center</span>
+            <span>Patient intake</span>
           </div>
 
           <div className="table-scroll">
@@ -230,14 +229,6 @@ export function ReceptionPortal({
                           onClick={() => onOpenAssignDoctor(patient)}
                         >
                           <Icon name="userCheck" size={13} /> {patient.assigned_doctor ? 'Reassign' : 'Assign Dr.'}
-                        </button>
-                        <button
-                          className="icon-button"
-                          aria-label={`View ${patient.name}`}
-                          onClick={() => onOpenMedicalHistory(patient.id)}
-                          title="Open Medical Record"
-                        >
-                          <Icon name="chevron" />
                         </button>
                       </div>
                     </td>
