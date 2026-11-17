@@ -1,5 +1,5 @@
 """
-Migration 0008: Add Supplier, InventoryAlert, ReorderRule, MedicineBatch
+Migration 0009: Add Supplier, InventoryAlert, ReorderRule, MedicineBatch
 for full batch-level inventory management, FIFO dispensing, and smart alerts.
 """
 import django.db.models.deletion
@@ -9,7 +9,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("hospital", "0007_alter_userprofile_role_hospitalorganization_and_more"),
+        ("hospital", "0008_appointment_completed_at_appointment_priority_and_more"),
     ]
 
     operations = [
