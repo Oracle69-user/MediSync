@@ -2,7 +2,7 @@ from django.contrib import admin
 from .models import (
     UserProfile, Patient, DoctorAssignment, Appointment, Consultation,
     Medicine, StockTransaction, Prescription, PrescriptionItem,
-    Pharmacy, PatientConsent, MedicalReport, AuditLog,
+    Pharmacy, HospitalOrganization, PatientConsent, MedicalReport, AuditLog,
     MedicinePurchase, MedicinePurchaseItem, MedicineOrder, MedicineOrderItem,
 )
 
@@ -21,7 +21,7 @@ class AuditLogAdmin(admin.ModelAdmin):
 for model in (
     UserProfile, Patient, DoctorAssignment, Appointment, Consultation,
     Medicine, StockTransaction, Prescription, PrescriptionItem,
-    Pharmacy, PatientConsent, MedicalReport,
+    Pharmacy, HospitalOrganization, PatientConsent, MedicalReport,
     MedicinePurchase, MedicinePurchaseItem, MedicineOrder, MedicineOrderItem,
 ):
     admin.site.register(model)

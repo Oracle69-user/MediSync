@@ -5,7 +5,7 @@ from django.db.models import Q
 from django.http import HttpResponseNotAllowed
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
-from hospital.models import (UserProfile, Patient, DoctorAssignment, Appointment, Consultation, Medicine, Prescription, PrescriptionItem, PatientConsent)
+from hospital.models import (UserProfile, Patient, DoctorAssignment, Appointment, Consultation, Medicine, Prescription, PrescriptionItem, PatientConsent, MedicalReport)
 from hospital.serializers import PatientRegistrationSerializer, AppointmentInputSerializer, ConsultationInputSerializer, PrescriptionInputSerializer
 from hospital.api.common import json_response, get_request_user, parse_body, patient_accessible_by_doctor, record_audit, patient_payload
 
@@ -338,12 +338,14 @@ def doctor_dashboard(request):
         Q(date__gt=today) | Q(date=today, status__in=['Waiting', 'In progress', 'Confirmed'])
     ).order_by('date', 'time')[:6]
 
-    recent_consultations = doctor.conducted_consultations.order_by('-consultation_date')[:5]
+    recent_consultations = doctor.consultations.order_by('-consultation_date')[:5]
 
     return json_response({
         'doctor': doctor.to_dict(),
         'total_assigned_patients': total_assigned,
         'today_appointments_count': today_appointments.count(),
+        'total_consultations_count': doctor.consultations.count(),
+        'pending_prescriptions_count': Prescription.objects.filter(doctor=doctor, status='Pending').count(),
         'upcoming_appointments': [a.to_dict() for a in upcoming_appointments],
         'recent_consultations': [c.to_dict() for c in recent_consultations],
     })
@@ -386,6 +388,24 @@ def doctor_patient_history(request, patient_id):
         'prescriptions': [p.to_dict() for p in prescriptions],
         'appointments': [a.to_dict() for a in appointments],
     })
+
+
+def doctor_reports(request):
+    doctor = get_request_user(request)
+    accessible = Patient.objects.filter(
+        Q(assigned_doctor=doctor)
+        | (Q(consents__granted_to=doctor, consents__revoked_at__isnull=True)
+           & (Q(consents__expires_at__isnull=True) | Q(consents__expires_at__gt=timezone.now())))
+    ).distinct()
+    reports = MedicalReport.objects.filter(patient__in=accessible).select_related('patient', 'uploaded_by').order_by('-recorded_at')
+    query = request.GET.get('q', '').strip()
+    if query:
+        reports = reports.filter(Q(patient__name__icontains=query) | Q(title__icontains=query) | Q(report_type__icontains=query))
+    result = []
+    for report in reports:
+        record_audit(request, 'READ_MEDICAL_REPORT', 'MedicalReport', report.id, report.patient)
+        result.append({'id': report.id, 'patient_id': report.patient.patient_id, 'patient_name': report.patient.name, 'title': report.title, 'report_type': report.report_type, 'recorded_at': report.recorded_at.isoformat(), 'uploaded_by': report.uploaded_by.title})
+    return json_response(result)
 
 
 @csrf_exempt

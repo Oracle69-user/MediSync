@@ -10,6 +10,7 @@ class UserProfile(models.Model):
         ('doctor', 'Doctor'),
         ('pharmacist', 'Pharmacy Staff'),
         ('patient', 'Patient'),
+        ('hospital', 'Hospital'),
     ]
 
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='profile')
@@ -66,6 +67,7 @@ class Patient(models.Model):
         on_delete=models.SET_NULL,
         related_name='assigned_patients'
     )
+    hospital = models.ForeignKey('HospitalOrganization', null=True, blank=True, on_delete=models.SET_NULL, related_name='patients')
     assigned_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -379,6 +381,19 @@ class Pharmacy(models.Model):
     phone = models.CharField(max_length=30, blank=True)
     address = models.TextField(blank=True)
     is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return self.name
+
+
+class HospitalOrganization(models.Model):
+    """Organization identity attached to a hospital-role account."""
+    profile = models.OneToOneField(UserProfile, on_delete=models.CASCADE, related_name='hospital_organization')
+    doctors = models.ManyToManyField(UserProfile, blank=True, related_name='hospitals')
+    name = models.CharField(max_length=180)
+    address = models.CharField(max_length=255, blank=True)
+    phone = models.CharField(max_length=30, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):

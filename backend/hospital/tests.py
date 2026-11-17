@@ -5,11 +5,13 @@ from django.contrib.auth.models import User
 from django.test import TestCase, Client
 from django.utils import timezone
 from django.db import connection
+from django.core.management import call_command
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from .models import (
     UserProfile, Patient, Appointment, Consultation, Medicine,
     StockTransaction, Prescription, PrescriptionItem, PatientConsent,
+    HospitalOrganization, MedicalReport,
 )
 
 
@@ -133,3 +135,57 @@ class HospitalSystemTests(TestCase):
         self.med_amox.refresh_from_db()
         self.assertEqual(self.med_amox.stock, 115)
         self.assertTrue(StockTransaction.objects.filter(medicine=self.med_amox).exists())
+
+    def test_demo_accounts_authenticate_and_open_role_scoped_dashboards(self):
+        call_command('seed_demo_accounts', verbosity=0)
+        doctor_login = self.client.post('/api/auth/login/', {
+            'username': 'saroj.thapa', 'password': 'test123', 'role': 'doctor'
+        }, content_type='application/json')
+        hospital_login = self.client.post('/api/auth/login/', {
+            'username': 'suju', 'password': 'test123', 'role': 'hospital'
+        }, content_type='application/json')
+        self.assertEqual(doctor_login.status_code, 200)
+        self.assertEqual(doctor_login.json()['user']['title'], 'Saroj Thapa')
+        self.assertEqual(hospital_login.status_code, 200)
+        self.assertEqual(hospital_login.json()['user']['title'], 'Suju Hospital')
+        self.assertEqual(self.client.post('/api/auth/login/', {
+            'username': 'suju', 'password': 'test123', 'role': 'doctor'
+        }, content_type='application/json').status_code, 403)
+        doctor_token = doctor_login.json()['access']
+        hospital_token = hospital_login.json()['access']
+        self.assertEqual(self.client.get('/api/doctor/dashboard/', **self.auth(doctor_token)).status_code, 200)
+        self.assertEqual(self.client.get('/api/hospital/dashboard/', **self.auth(hospital_token)).status_code, 200)
+        profile_update = self.client.patch('/api/hospital/profile/', {
+            'name': 'Suju General Hospital', 'address': 'Central Road', 'phone': '555-0100'
+        }, content_type='application/json', **self.auth(hospital_token))
+        self.assertEqual(profile_update.status_code, 200)
+        self.assertEqual(profile_update.json()['name'], 'Suju General Hospital')
+        self.assertEqual(self.client.get('/api/hospital/dashboard/', **self.auth(doctor_token)).status_code, 403)
+        self.assertEqual(self.client.get('/api/doctor/dashboard/', **self.auth(hospital_token)).status_code, 403)
+        organization = HospitalOrganization.objects.get(profile__user__username='suju')
+        self.patient.hospital = organization
+        self.patient.save(update_fields=['hospital'])
+        self.patient.refresh_from_db()
+        self.assertEqual(self.patient.hospital.name, 'Suju General Hospital')
+        record_response = self.client.get(f'/api/hospital/patients/{self.patient.patient_id}/records/', **self.auth(hospital_token))
+        self.assertEqual(record_response.status_code, 200)
+
+    def test_hospital_patient_registration_and_record_isolation(self):
+        call_command('seed_demo_accounts', verbosity=0)
+        hospital_user = User.objects.get(username='suju')
+        hospital_token = str(RefreshToken.for_user(hospital_user).access_token)
+        hospital = HospitalOrganization.objects.get(profile__user=hospital_user)
+        doctor = hospital.doctors.first()
+        created = self.client.post('/api/hospital/patients/', {
+            'name': 'Hospital New Patient', 'age': 34, 'gender': 'Other', 'condition': 'Review', 'doctor_id': doctor.id,
+        }, content_type='application/json', **self.auth(hospital_token))
+        self.assertEqual(created.status_code, 201)
+        self.assertTrue(Patient.objects.filter(patient_id=created.json()['id'], hospital=hospital, assigned_doctor=doctor).exists())
+        outside_profile = UserProfile.objects.create(
+            user=User.objects.create_user('other.hospital', password='hospital-password-1'),
+            role='hospital', title='Other Hospital'
+        )
+        other_hospital = HospitalOrganization.objects.create(profile=outside_profile, name='Other Hospital')
+        outsider = Patient.objects.create(patient_id='PT-OUTSIDE', name='Outside Patient', age=27, gender='Other', hospital=other_hospital)
+        denied = self.client.get(f'/api/hospital/patients/{outsider.patient_id}/records/', **self.auth(hospital_token))
+        self.assertEqual(denied.status_code, 404)
