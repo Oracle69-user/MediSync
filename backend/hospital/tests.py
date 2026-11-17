@@ -15,7 +15,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 
 from .models import (
     UserProfile, Patient, Appointment, Consultation, Medicine,
-    StockTransaction, Prescription, PrescriptionItem, PatientConsent,
+    StockTransaction, Prescription, PrescriptionItem, PatientConsent, MedicineOrder,
     HospitalOrganization, MedicalReport,
     PatientCondition, LabResult,
 )
@@ -195,6 +195,11 @@ class HospitalSystemTests(TestCase):
         self.hospital.doctors.add(other)
         self.patient.consents.create(granted_to=other, purpose='Follow-up consultation')
         other_token = str(RefreshToken.for_user(other_user).access_token)
+        other_session = self.client.post(
+            f'/api/doctor/patients/{self.patient.patient_id}/sessions/', {},
+            content_type='application/json', **self.auth(other_token),
+        )
+        self.assertEqual(other_session.status_code, 201)
         next_history = self.client.get(
             f'/api/doctor/patients/{self.patient.patient_id}/history/', **self.auth(other_token)
         )
@@ -217,6 +222,11 @@ class HospitalSystemTests(TestCase):
             content_type='application/json', **self.auth(self.rec_token),
         )
         self.assertEqual(assignment.status_code, 200)
+        session = self.client.post(
+            f'/api/doctor/patients/{patient.patient_id}/sessions/', {},
+            content_type='application/json', **self.auth(self.doc_token),
+        )
+        self.assertEqual(session.status_code, 201)
         history = self.client.get(
             f'/api/doctor/patients/{patient.patient_id}/history/', **self.auth(self.doc_token)
         )
@@ -312,6 +322,40 @@ class HospitalSystemTests(TestCase):
         self.assertEqual(self.med_amox.stock, 115)
         self.assertTrue(StockTransaction.objects.filter(medicine=self.med_amox).exists())
 
+    def test_recently_added_pharmacy_medicine_links_to_doctor_prescription_and_active_history(self):
+        session = self.client.post(
+            f'/api/doctor/patients/{self.patient.patient_id}/sessions/', {},
+            content_type='application/json', **self.auth(self.doc_token),
+        )
+        self.assertEqual(session.status_code, 201)
+        created = self.client.post('/api/medicines/', {
+            'name': 'Recently Added Medicine', 'category': 'Allergy', 'stock': 12,
+            'min_threshold': 2, 'unit_price': '4.25',
+            'expiry_date': (timezone.localdate() + timedelta(days=180)).isoformat(),
+        }, content_type='application/json', **self.auth(self.pharma_token))
+        self.assertEqual(created.status_code, 201, created.content)
+        doctor_catalog = self.client.get('/api/medicines/', **self.auth(self.doc_token))
+        self.assertTrue(any(row['id'] == created.json()['id'] for row in doctor_catalog.json()))
+
+        consultation = self.client.post('/api/doctor/consultations/', {
+            'patient_id': self.patient.patient_id, 'session_id': session.json()['id'],
+            'diagnosis': 'Seasonal allergy', 'prescriptions': [{
+                'medicine_name': 'Recently Added Medicine', 'dosage': '10 mg',
+                'frequency': 'Once daily', 'duration': '5 days', 'quantity': 5,
+            }],
+        }, content_type='application/json', **self.auth(self.doc_token))
+        self.assertEqual(consultation.status_code, 201, consultation.content)
+        item = PrescriptionItem.objects.get(prescription__consultation_id=consultation.json()['id'])
+        self.assertEqual(item.medicine_id, created.json()['id'])
+        self.assertEqual(item.lifecycle_status, 'Active')
+        pharmacy_queue = self.client.get('/api/pharmacy/prescriptions/', **self.auth(self.pharma_token))
+        self.assertTrue(any(row['id'] == item.prescription_id for row in pharmacy_queue.json()))
+        history = self.client.get(
+            f'/api/doctor/patients/{self.patient.patient_id}/history/', **self.auth(self.doc_token)
+        )
+        self.assertEqual(history.status_code, 200)
+        self.assertTrue(any(row['name'] == 'Recently Added Medicine' for row in history.json()['active_medications']))
+
     def test_pharmacy_pos_sale_and_spreadsheet_import_are_persisted(self):
         sold = self.client.post('/api/pharmacy/sales/', {
             'payment_method': 'Cash',
@@ -362,6 +406,30 @@ class HospitalSystemTests(TestCase):
         xlsx_import = self.client.post('/api/pharmacy/import/', {'file': upload}, **self.auth(self.pharma_token))
         self.assertEqual(xlsx_import.status_code, 200, xlsx_import.content)
         self.assertTrue(Medicine.objects.filter(name='XLSX Medicine', stock=8).exists())
+
+    def test_frontend_checkout_and_import_stock_routes_persist_backend_changes(self):
+        checkout = self.client.post('/api/pharmacy/checkout/', {
+            'payment_method': 'Cash', 'customer_name': 'Frontend Customer',
+            'discount': '2.00', 'tax_rate': '0',
+            'items': [{'medicine_id': self.med_amox.id, 'quantity': 3}],
+        }, content_type='application/json', **self.auth(self.pharma_token))
+        self.assertEqual(checkout.status_code, 201, checkout.content)
+        self.med_amox.refresh_from_db()
+        self.assertEqual(self.med_amox.stock, 97)
+        self.assertTrue(MedicineOrder.objects.filter(bill_number=checkout.json()['bill_number'], total=Decimal('35.50')).exists())
+        self.assertTrue(StockTransaction.objects.filter(reference=checkout.json()['bill_number'], quantity_changed=-3).exists())
+        dashboard = self.client.get('/api/pharmacy/dashboard/', **self.auth(self.pharma_token)).json()
+        self.assertEqual(dashboard['sales_today'], 1)
+        self.assertEqual(Decimal(str(dashboard['revenue_today'])), Decimal('35.50'))
+
+        uploaded = SimpleUploadedFile(
+            'opening-stock.csv',
+            b'medicineName,genericName,batchNumber,expiryDate,category,purchasePrice,sellingPrice,quantity,minStockLevel,supplierName\nNew Frontend Medicine,Generic X,FE-1,2027-12-31,General,2.00,4.00,7,2,Northwind\n',
+            content_type='text/csv',
+        )
+        imported = self.client.post('/api/pharmacy/import-stock/', {'file': uploaded}, **self.auth(self.pharma_token))
+        self.assertEqual(imported.status_code, 201, imported.content)
+        self.assertTrue(Medicine.objects.filter(name='New Frontend Medicine', stock=7).exists())
 
     def test_pharmacy_can_deliver_prescription_items_individually(self):
         prescription = Prescription.objects.create(prescription_number='RX-DELIVER-1', patient=self.patient, doctor=self.doc)

@@ -125,6 +125,7 @@ export const api = {
   updateStock: (id, action, quantity, notes = '', reference = '') => request(`/medicines/${id}/stock/`, 'POST', { action, quantity, notes, reference }),
   getPharmacyPrescriptions: (params = {}) => request(`/pharmacy/prescriptions/${query(params)}`),
   fulfillPrescription: (id) => request(`/pharmacy/prescriptions/${id}/fulfill/`, 'POST', {}),
+  deliverPrescriptionItem: (prescriptionId, itemId) => request(`/pharmacy/prescriptions/${prescriptionId}/items/${itemId}/deliver/`, 'POST', {}),
   // Batch management
   getBatches: (params = {}) => request(`/pharmacy/batches/${query(params)}`),
   receiveBatch: (data) => request('/pharmacy/batches/', 'POST', data),

@@ -5,6 +5,7 @@ import { Icon, Avatar, Status } from './components/common';
 import { LoginPage } from './components/LoginPage';
 import { ReceptionPortal } from './components/ReceptionPortal';
 import { DoctorPortal } from './components/DoctorPortal';
+import { PatientConsultationDirectory } from './components/PatientConsultationDirectory';
 import { PharmacyPortal } from './components/PharmacyPortal';
 import { DoctorAssignmentModal } from './components/DoctorAssignmentModal';
 import { AddPatientModal } from './components/AddPatientModal';
@@ -689,7 +690,8 @@ function App() {
                 <button
                   key={item.label}
                   className={`nav-link ${active === item.label ? 'nav-active' : ''}`}
-                  onClick={() => { setActive(currentUser.role === 'pharmacist' ? 'Pharmacy' : item.label); setQuery(''); setMobileNavOpen(false); if(currentUser.role==='pharmacist') setPharmacyView(item.label); }}
+                  aria-label={item.label === "POS / Sales" ? "POS" : item.label === "Purchase / Vendors" ? "Purchase" : item.label}
+                  onClick={() => { setActive(item.label); setQuery(''); setMobileNavOpen(false); if(currentUser.role==='pharmacist') setPharmacyView(item.label); }}
                 >
                   <Icon name={item.icon} size={18} />
                   <span>{item.label}</span>
@@ -844,7 +846,7 @@ function App() {
             />
           )}
 
-          {currentUser.role === 'pharmacist' && ['Dashboard', 'POS', 'Inventory', 'Purchase', 'Prescriptions', 'Stock movements', 'Excel import'].includes(active) && (
+          {currentUser.role === 'pharmacist' && ['Dashboard', 'POS / Sales', 'Inventory', 'Purchase / Vendors', 'Customers / Due', 'Reports', 'Cash Management', 'Users & Settings'].includes(active) && (
             <PharmacyPortal
               section={active}
               onNavigate={setActive}

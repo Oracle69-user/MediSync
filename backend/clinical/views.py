@@ -13,15 +13,42 @@ from django.db.models import Q
 from django.http import HttpResponseNotAllowed
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
-from hospital.models import (UserProfile, Patient, DoctorAssignment, Appointment, Consultation, Medicine, Prescription, PrescriptionItem, PatientConsent, MedicalReport, HospitalOrganization, PatientRecordChunk, PatientCondition, PatientAllergy, LabResult)
+from hospital.models import (UserProfile, Patient, DoctorAssignment, Appointment, PatientCareSession, Consultation, Medicine, Prescription, PrescriptionItem, PatientConsent, MedicalReport, HospitalOrganization, PatientRecordChunk, PatientCondition, PatientAllergy, LabResult)
 from hospital.fields import _cipher
 from hospital.serializers import PatientRegistrationSerializer, AppointmentInputSerializer, AppointmentUpdateInputSerializer, ConsultationInputSerializer, PrescriptionInputSerializer
-from hospital.api.common import json_response, get_request_user, parse_body, patient_accessible_by_doctor, record_audit, patient_payload, receptionist_hospital, assignment_payload, appointment_payload
+from hospital.api.common import json_response, get_request_user, parse_body, patient_accessible_by_doctor, patient_has_active_doctor_session, record_audit, patient_payload, receptionist_hospital, assignment_payload, appointment_payload
 from .rag import parse_document, section_chunks, embed_texts, hybrid_rank, generate_grounded_answer, generate_clinical_summary
 
 
 def _rag_patient(patient_key):
     return Patient.objects.filter(Q(patient_id=str(patient_key)) | Q(id=patient_key if str(patient_key).isdigit() else 0)).first()
+
+
+def patient_by_identifier(patient_key):
+    """Resolve the public patient code used by the portals or an internal PK."""
+    value = str(patient_key or '').strip()
+    if not value:
+        return None
+    query = Q(patient_id=value)
+    if value.isdigit():
+        query |= Q(pk=int(value))
+    return Patient.objects.filter(query).first()
+
+
+def resolve_prescription_medicine(request, patient, item):
+    """Link the catalog selection in the doctor portal to its inventory row."""
+    medicine_id = item.get('medicine_id')
+    if medicine_id:
+        return Medicine.objects.filter(pk=medicine_id).first()
+    name = str(item.get('medicine_name') or '').strip()
+    if not name:
+        return None
+    return Medicine.objects.filter(name__iexact=name).order_by('id').first()
+
+
+def doctor_patient_directory_payload(patient):
+    """Return the doctor directory representation after access filtering."""
+    return patient_payload(patient, None)
 
 
 def _rag_authorized(request, patient):
