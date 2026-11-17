@@ -183,6 +183,28 @@ class Appointment(models.Model):
         }
 
 
+class PatientCareSession(models.Model):
+    patient = models.ForeignKey(Patient, on_delete=models.CASCADE, related_name='care_sessions')
+    doctor = models.ForeignKey(UserProfile, on_delete=models.CASCADE, related_name='care_sessions')
+    started_at = models.DateTimeField(auto_now_add=True)
+    ended_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(
+            fields=['patient', 'doctor'], condition=models.Q(ended_at__isnull=True),
+            name='uniq_open_care_session_patient_doctor',
+        )]
+
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'patient_id': self.patient.patient_id,
+            'doctor_id': self.doctor_id,
+            'started_at': self.started_at.isoformat(),
+            'ended_at': self.ended_at.isoformat() if self.ended_at else None,
+        }
+
+
 class Consultation(models.Model):
     patient = models.ForeignKey(Patient, on_delete=models.CASCADE, related_name='consultations')
     doctor = models.ForeignKey(UserProfile, on_delete=models.CASCADE, related_name='consultations')
@@ -285,6 +307,7 @@ class StockTransaction(models.Model):
     TRANSACTION_TYPES = [
         ('RESTOCK', 'Stock Addition / Restock'),
         ('DISPENSED', 'Prescription Dispensed'),
+        ('SALE', 'Point of Sale'),
         ('ADJUSTMENT', 'Inventory Adjustment'),
         ('EXPIRED_REMOVAL', 'Expired Stock Removal'),
     ]
@@ -341,6 +364,7 @@ class Prescription(models.Model):
             'patient_initials': self.patient.initials,
             'patient_tone': self.patient.tone,
             'doctor_name': self.doctor.title,
+            'doctor_id': self.doctor_id,
             'doctor_specialization': self.doctor.specialization,
             'consultation_id': self.consultation.id if self.consultation else None,
             'status': self.status,
@@ -382,7 +406,7 @@ class PrescriptionItem(models.Model):
             'quantity_dispensed': self.quantity_dispensed,
             'instructions': self.instructions,
             'current_stock': self.medicine.stock,
-            'is_available': self.medicine.stock >= self.quantity_prescribed,
+            'is_available': self.medicine.stock >= max(0, self.quantity_prescribed - self.quantity_dispensed),
         }
 
 
@@ -479,5 +503,24 @@ class MedicineOrder(models.Model):
 class MedicineOrderItem(models.Model):
     order = models.ForeignKey(MedicineOrder, on_delete=models.CASCADE, related_name='items')
     medicine = models.ForeignKey(Medicine, on_delete=models.PROTECT, related_name='order_items')
+    quantity = models.PositiveIntegerField()
+    unit_price = models.DecimalField(max_digits=10, decimal_places=2)
+
+
+class PharmacySale(models.Model):
+    """Completed point-of-sale bill; prices are snapshotted per sale item."""
+    reference = models.CharField(max_length=40, unique=True)
+    payment_method = models.CharField(max_length=30, default='Cash')
+    customer_name = models.CharField(max_length=150, blank=True)
+    subtotal = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    discount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    total = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    created_by = models.ForeignKey(UserProfile, on_delete=models.PROTECT, related_name='pharmacy_sales')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class PharmacySaleItem(models.Model):
+    sale = models.ForeignKey(PharmacySale, on_delete=models.CASCADE, related_name='items')
+    medicine = models.ForeignKey(Medicine, on_delete=models.PROTECT, related_name='sale_items')
     quantity = models.PositiveIntegerField()
     unit_price = models.DecimalField(max_digits=10, decimal_places=2)

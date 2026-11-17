@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Icon, Avatar } from './common';
 
-export function NewConsultationModal({ patient, medicines = [], appointment = null, patientHistory = null, onClose, onSave }) {
+export function NewConsultationModal({ patient, medicines = [], appointment = null, patientHistory = null, sessionId = null, onClose, onSave }) {
   const [symptoms, setSymptoms] = useState('');
   const [diagnosis, setDiagnosis] = useState(patient?.condition || '');
   const [treatment, setTreatment] = useState('');
@@ -21,13 +21,11 @@ export function NewConsultationModal({ patient, medicines = [], appointment = nu
   if (!patient) return null;
 
   const addPrescriptionItem = () => {
-    const firstMed = medicines[0];
     setPrescriptionItems([
       ...prescriptionItems,
       {
-        medicine_id: firstMed?.id || '',
-        medicine_name: firstMed?.name || '',
-        dosage: firstMed?.strength || '500mg',
+        medicine_name: '',
+        dosage: '',
         frequency: '1 tablet, twice daily',
         duration: '7 days',
         quantity: 14,
@@ -43,12 +41,9 @@ export function NewConsultationModal({ patient, medicines = [], appointment = nu
   const updateItem = (index, field, value) => {
     const updated = [...prescriptionItems];
     updated[index][field] = value;
-    if (field === 'medicine_id') {
-      const selected = medicines.find((m) => String(m.id) === String(value));
-      if (selected) {
-        updated[index].medicine_name = selected.name;
-        if (selected.strength) updated[index].dosage = selected.strength;
-      }
+    if (field === 'medicine_name') {
+      const match = medicines.find((medicine) => medicine.name.toLowerCase() === value.trim().toLowerCase());
+      if (match?.strength) updated[index].dosage = match.strength;
     }
     setPrescriptionItems(updated);
   };
@@ -65,12 +60,17 @@ export function NewConsultationModal({ patient, medicines = [], appointment = nu
       await onSave({
         patient_id: patient.id,
         ...(appointment ? { appointment_id: appointment.id } : {}),
+        ...(sessionId ? { session_id: sessionId } : {}),
         diagnosis,
         symptoms,
         treatment,
         notes,
         vitals,
-        prescriptions: prescriptionItems,
+        prescriptions: prescriptionItems.map((item) => ({
+          medicine_name: item.medicine_name.trim(), dosage: item.dosage,
+          frequency: item.frequency, duration: item.duration,
+          quantity: Number(item.quantity), instructions: item.instructions,
+        })),
         prescription_notes: prescriptionNotes,
       });
       onClose();
@@ -99,7 +99,6 @@ export function NewConsultationModal({ patient, medicines = [], appointment = nu
           <div className="appointment-history-columns">
             <div><strong>Previous consultations</strong>{patientHistory?.consultations?.length ? patientHistory.consultations.slice(0, 3).map((item) => <p key={item.id}>{item.formatted_date} · {item.diagnosis}</p>) : <p>No previous consultations.</p>}</div>
             <div><strong>Previous prescriptions</strong>{patientHistory?.prescriptions?.length ? patientHistory.prescriptions.slice(0, 3).map((item) => <p key={item.id}>{item.prescription_number} · {item.items?.map((line) => line.medicine_name).join(', ')}</p>) : <p>No previous prescriptions.</p>}</div>
-            <div><strong>Medical reports</strong>{patientHistory?.reports?.length ? patientHistory.reports.slice(0, 3).map((item) => <p key={item.id}>{item.title} · {item.report_type}</p>) : <p>No medical reports.</p>}</div>
           </div>
         </section>}
 
@@ -222,16 +221,14 @@ export function NewConsultationModal({ patient, medicines = [], appointment = nu
             <div style={{ marginBottom: 12 }}>
               {prescriptionItems.map((item, idx) => (
                 <div key={idx} className="rx-item-row">
-                  <select
-                    value={item.medicine_id}
-                    onChange={(e) => updateItem(idx, 'medicine_id', e.target.value)}
-                  >
-                    {medicines.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.name} ({m.detail}) - Stock: {m.stock}
-                      </option>
-                    ))}
-                  </select>
+                  <input
+                    aria-label="Medicine name"
+                    list="consultation-medicine-catalog"
+                    value={item.medicine_name}
+                    onChange={(e) => updateItem(idx, 'medicine_name', e.target.value)}
+                    placeholder="Type a medicine name"
+                    required
+                  />
                   <input
                     value={item.dosage}
                     onChange={(e) => updateItem(idx, 'dosage', e.target.value)}
@@ -260,6 +257,9 @@ export function NewConsultationModal({ patient, medicines = [], appointment = nu
                   </button>
                 </div>
               ))}
+              <datalist id="consultation-medicine-catalog">
+                {medicines.map((medicine) => <option key={medicine.id} value={medicine.name}>{medicine.detail}</option>)}
+              </datalist>
               <input
                 value={prescriptionNotes}
                 onChange={(e) => setPrescriptionNotes(e.target.value)}

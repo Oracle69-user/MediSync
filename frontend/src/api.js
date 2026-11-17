@@ -43,7 +43,9 @@ const parseResponse = async (response) => {
 };
 
 const request = async (path, method = 'GET', data) => {
-  const options = { method, headers: jsonHeaders(), ...(data === undefined ? {} : { body: JSON.stringify(data) }) };
+  const isFormData = typeof FormData !== 'undefined' && data instanceof FormData;
+  const requestHeaders = () => { const headers = jsonHeaders(); if (isFormData) delete headers['Content-Type']; return headers; };
+  const options = { method, headers: requestHeaders(), ...(data === undefined ? {} : { body: isFormData ? data : JSON.stringify(data) }) };
   let response = await fetch(`${API_BASE}${path}`, options);
   if (response.status === 401 && sessionStorage.getItem(REFRESH_KEY) && path !== '/auth/refresh/') {
     const refreshResponse = await fetch(`${API_BASE}/auth/refresh/`, {
@@ -54,7 +56,7 @@ const request = async (path, method = 'GET', data) => {
       const tokens = await refreshResponse.json();
       sessionStorage.setItem(ACCESS_KEY, tokens.access);
       if (tokens.refresh) sessionStorage.setItem(REFRESH_KEY, tokens.refresh);
-      response = await fetch(`${API_BASE}${path}`, { ...options, headers: jsonHeaders() });
+      response = await fetch(`${API_BASE}${path}`, { ...options, headers: requestHeaders() });
     }
   }
   return parseResponse(response);
@@ -86,12 +88,20 @@ export const api = {
   updateAppointmentStatus: (id, status) => request(`/appointments/${id}/status/`, 'PATCH', typeof status === 'string' ? { status } : status),
   updateAppointment: (id, data) => request(`/appointments/${id}/status/`, 'PATCH', data),
   getDoctorDashboard: () => request('/doctor/dashboard/'),
-  getDoctorReports: (params = {}) => request(`/doctor/reports/${query(params)}`),
   getAssignedPatients: (q = '') => request(`/doctor/assigned-patients/${query(q ? { q } : {})}`),
   getPatientHistory: (patientId) => request(`/doctor/patients/${encodeURIComponent(patientId)}/history/`),
+  startPatientSession: (patientId) => request(`/doctor/patients/${encodeURIComponent(patientId)}/sessions/`, 'POST', {}),
+  getPatientSessionState: (patientId) => request(`/doctor/patients/${encodeURIComponent(patientId)}/sessions/`),
+  getPatientSessionRecords: (patientId, sessionId) => request(`/doctor/patients/${encodeURIComponent(patientId)}/sessions/${sessionId}/records/`),
+  endPatientSession: (sessionId) => request(`/doctor/sessions/${sessionId}/end/`, 'POST', {}),
+  saveSessionPrescription: (data) => request('/doctor/prescriptions/', 'POST', data),
   createConsultation: (data) => request('/doctor/consultations/', 'POST', data),
   getPrescriptions: (params = {}) => request(`/doctor/prescriptions/${query(params)}`),
   getPharmacyDashboard: () => request('/pharmacy/dashboard/'),
+  createPharmacySale: (data) => request('/pharmacy/sales/', 'POST', data),
+  getPharmacyPurchases: () => request('/pharmacy/purchases/'),
+  createPharmacyPurchase: (data) => request('/pharmacy/purchases/', 'POST', data),
+  importPharmacyMedicines: (file) => { const form = new FormData(); form.append('file', file); return request('/pharmacy/import/', 'POST', form); },
   getMedicines: (params = {}) => request(`/medicines/${query(params)}`),
   createMedicine: (data) => request('/medicines/', 'POST', data),
   updateMedicine: (id, data) => request(`/medicines/${id}/`, 'PUT', data),
@@ -99,6 +109,7 @@ export const api = {
   updateStock: (id, action, quantity, notes = '', reference = '') => request(`/medicines/${id}/stock/`, 'POST', { action, quantity, notes, reference }),
   getPharmacyPrescriptions: (params = {}) => request(`/pharmacy/prescriptions/${query(params)}`),
   fulfillPrescription: (id) => request(`/pharmacy/prescriptions/${id}/fulfill/`, 'POST', {}),
+  deliverPrescriptionItem: (prescriptionId, itemId) => request(`/pharmacy/prescriptions/${prescriptionId}/items/${itemId}/deliver/`, 'POST', {}),
   getHospitalDashboard: () => request('/hospital/dashboard/'),
   updateHospitalProfile: (data) => request('/hospital/profile/', 'PATCH', data),
   getHospitalDoctors: (params = {}) => request(`/hospital/doctors/${query(params)}`),

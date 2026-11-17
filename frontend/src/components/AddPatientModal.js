@@ -13,8 +13,10 @@ export function AddPatientModal({ doctors = [], patients = [], onClose, onAdd, c
     blood_group: '',
     emergency_contact: '',
     allergies: '',
-    doctor_id: '',
+    doctor_id: String(doctors.find((doctor) => doctor.is_available !== false)?.id || ''),
   });
+  const availableDoctors = doctors.filter((doctor) => doctor.is_available !== false);
+  const requireDoctor = context === 'FRONT DESK INTAKE';
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const duplicate = patients.find((patient) => {
@@ -168,15 +170,17 @@ export function AddPatientModal({ doctors = [], patients = [], onClose, onAdd, c
             />
           </label>
           <label>
-            Assign Attending Doctor
-            <select name="doctor_id" value={formData.doctor_id} onChange={handleChange}>
-              <option value="">None (Assign later)</option>
-              {doctors.map(d => (
-                <option key={d.id} value={d.id}>
-                  {d.title} ({d.specialization})
+            {requireDoctor ? 'Assigned doctor *' : 'Assign Attending Doctor'}
+            <select name="doctor_id" value={formData.doctor_id} onChange={handleChange} required={requireDoctor}>
+              {!requireDoctor && <option value="">None (Assign later)</option>}
+              {requireDoctor && !availableDoctors.length && <option value="" disabled>Select a doctor</option>}
+              {(requireDoctor ? availableDoctors : doctors).map((doctor) => (
+                <option key={doctor.id} value={doctor.id}>
+                  {doctor.title} ({doctor.specialization})
                 </option>
               ))}
             </select>
+            {requireDoctor && !availableDoctors.length && <small role="status">No available doctors are linked to this hospital. Add a doctor before registering patients.</small>}
           </label>
         </div>
 
@@ -202,7 +206,7 @@ export function AddPatientModal({ doctors = [], patients = [], onClose, onAdd, c
 
         <div className="modal-actions">
           <button type="button" className="cancel-button" onClick={onClose}>Cancel</button>
-          <button type="submit" className="soft-button" disabled={submitting || Boolean(duplicate)}>
+          <button type="submit" className="soft-button" disabled={submitting || Boolean(duplicate) || (requireDoctor && !formData.doctor_id)}>
             <Icon name="plus" size={16} /> {submitting ? 'Registering...' : 'Register Patient'}
           </button>
         </div>

@@ -6,7 +6,7 @@ from hospital.models import Appointment, Consultation, DoctorAssignment, Hospita
 
 
 class Command(BaseCommand):
-    help = 'Create or refresh the MediSync hackathon doctor and hospital demo accounts.'
+    help = 'Create or refresh local doctor, reception, hospital, and IMS demo accounts.'
 
     @transaction.atomic
     def handle(self, *args, **options):
@@ -34,7 +34,7 @@ class Command(BaseCommand):
         organization, _ = HospitalOrganization.objects.update_or_create(
             profile=hospital_profile, defaults={'name': 'Suju Hospital', 'address': '', 'phone': ''}
         )
-        organization.doctors.add(*UserProfile.objects.filter(role='doctor'))
+        organization.doctors.add(doctor)
         receptionist_user, _ = User.objects.get_or_create(username='receptionist.alex')
         receptionist_user.set_password('test123')
         receptionist_user.first_name = 'Alex'
@@ -45,9 +45,20 @@ class Command(BaseCommand):
             'role': 'receptionist', 'title': 'Alex Rivera', 'specialization': 'Front Desk Coordinator',
             'department': 'Reception & Patient Services', 'avatar_initials': 'AR', 'avatar_tone': 'peach', 'is_available': True,
         })
-        organization.receptionists.add(*UserProfile.objects.filter(role='receptionist'))
+        organization.receptionists.add(receptionist)
 
-        # Attach only the project's explicit sample dataset; never claim unrelated records.
+        pharmacist_user, _ = User.objects.get_or_create(username='pharma.sam')
+        pharmacist_user.set_password('test123')
+        pharmacist_user.first_name = 'Sam'
+        pharmacist_user.last_name = 'Chen'
+        pharmacist_user.is_active = True
+        pharmacist_user.save()
+        UserProfile.objects.update_or_create(user=pharmacist_user, defaults={
+            'role': 'pharmacist', 'title': 'Sam Chen', 'specialization': 'Pharmacy Services',
+            'department': 'Inventory Management', 'avatar_initials': 'SC', 'avatar_tone': 'lavender', 'is_available': True,
+        })
+
+        # Keep support for the explicit optional sample dataset without touching other patients.
         patients = Patient.objects.filter(patient_id__in=['PT-2081', 'PT-2079', 'PT-2078', 'PT-2077', 'PT-2075', 'PT-2072'])
         patients.update(hospital=organization, assigned_doctor=doctor)
         DoctorAssignment.objects.filter(patient__in=patients, status='Active').exclude(doctor=doctor).update(status='Reassigned')
@@ -61,5 +72,6 @@ class Command(BaseCommand):
         Prescription.objects.filter(patient__hospital=organization).update(doctor=doctor)
 
         self.stdout.write(self.style.SUCCESS(
-            'Demo accounts ready: doctor saroj.thapa / test123; hospital suju / test123; receptionist.alex / test123.'
+            'Local demo accounts ready: doctor saroj.thapa / test123; '
+            'receptionist.alex / test123; IMS pharmacist pharma.sam / test123; hospital suju / test123.'
         ))

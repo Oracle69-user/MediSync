@@ -11,12 +11,13 @@ const hospitalUser = { id: 14, username: 'suju', role: 'hospital', title: 'Suju 
 function mockApi(user = doctor) {
   const patients = [{ id: 'PT-1', name: 'Jamie Lee', age: 30, gender: 'Other', condition: 'Checkup', initials: 'JL', tone: 'green', assigned_doctor: doctor }];
   const appointments = [];
+  const sessionPrescriptions = [];
   const hospitalPatients = [{ id: 'PT-H1', name: 'Taylor Reed', age: 41, gender: 'Other', condition: 'Follow-up', initials: 'TR', tone: 'green', assigned_doctor: doctor, lastVisit: '2026-11-01' }];
   const medicines = [{ id: 3, name: 'Amoxicillin', detail: '500mg · Capsules', category: 'Antibiotics', stock: 20, min_threshold: 5, price: '$12.50', unit_price: 12.5, status: 'In stock', expiry_date: '2027-05-20' }];
   let authenticatedUser = user;
   global.fetch = jest.fn(async (url, options = {}) => {
     const path = String(url).replace(/^.*:8000\/api/, '');
-    const data = options.body ? JSON.parse(options.body) : {};
+    const data = typeof options.body === 'string' ? JSON.parse(options.body) : {};
     let result = {};
     let status = 200;
     if (path === '/auth/login/') { authenticatedUser = user; result = { token: 'access-test', access: 'access-test', refresh: 'refresh-test', user }; }
@@ -24,7 +25,11 @@ function mockApi(user = doctor) {
     else if (path === '/auth/me/') result = authenticatedUser;
     else if (path.startsWith('/auth/refresh/')) result = { access: 'access-test' };
     else if (path.startsWith('/patients/') && path.includes('/consents/')) result = [];
+    else if (path.startsWith('/doctor/patients/') && path.endsWith('/sessions/') && options.method === 'GET') result = { patient_id: 'PT-1', status: 'Pending' };
+    else if (path.startsWith('/doctor/patients/') && path.endsWith('/sessions/') && options.method === 'POST') result = { id: 81, patient_id: 'PT-1', doctor_id: 11, started_at: new Date().toISOString() };
+    else if (path.startsWith('/doctor/patients/') && path.endsWith('/records/')) result = { session: { id: 81 }, patient: { id: 'PT-1', name: 'Jamie Lee', age: 30, gender: 'Other', condition: 'Checkup', assigned_doctor: doctor, lastVisit: 'Nov 17, 2026' }, consultations: [], prescriptions: sessionPrescriptions, reports: [] };
     else if (path.startsWith('/doctor/patients/') && path.endsWith('/history/')) result = { patient: {}, consultations: [], prescriptions: [], appointments: [] };
+    else if (path.startsWith('/doctor/sessions/') && path.endsWith('/end/')) result = { id: 81, ended_at: new Date().toISOString() };
     else if (path === '/doctors/') result = [doctor];
     else if (path.startsWith('/patients/') && options.method === 'POST') { result = { id: 'PT-2', ...data }; patients.push(result); status = 201; }
     else if (path === '/patients/' || path.startsWith('/doctor/assigned-patients/')) result = patients;
@@ -35,8 +40,12 @@ function mockApi(user = doctor) {
     else if (path === '/medicines/') result = medicines;
     else if (path === '/doctor/dashboard/') result = { total_assigned_patients: 1, today_appointments_count: 0, upcoming_appointments: [], recent_consultations: [] };
     else if (path === '/doctor/consultations/' && options.method === 'POST') { result = { id: 99, ...data }; status = 201; }
+    else if (path === '/doctor/prescriptions/' && options.method === 'POST') { result = { id: 88, prescription_number: 'RX-TEST', status: 'Pending', doctor_id: 11, doctor_name: 'Dr. Test', items: data.items.map((item) => ({ id: 1, medicine_id: item.medicine_id, medicine_name: item.medicine_name || medicines.find((medicine) => medicine.id === item.medicine_id)?.name, dosage: item.dosage, frequency: item.frequency, duration: item.duration, quantity_prescribed: item.quantity })) }; sessionPrescriptions.unshift(result); status = 201; }
     else if (path === '/reception/overview/') result = { total_patients: 1, checked_in: 0, waiting: 0, completed: 0, scheduled_today: 0 };
     else if (path === '/pharmacy/dashboard/') result = { total_medicines: 1, available_stock: 20, low_stock_count: 0, out_of_stock_count: 0, expired_count: 0, pending_prescriptions: 0, dispensed_today: 0, recent_transactions: [] };
+    else if (path === '/pharmacy/sales/' && options.method === 'POST') { result = { id: 31, reference: 'POS-TEST-31', subtotal: 25, discount: Number(data.discount || 0), total: 25 - Number(data.discount || 0), customer_name: data.customer_name || '', cashier: 'Sam Test', created_at: '2026-11-18T10:00:00Z', items: [{ medicine_id: 3, name: 'Amoxicillin', quantity: Number(data.items?.[0]?.quantity || 1), unit_price: 12.5 }] }; status = 201; }
+    else if (path === '/pharmacy/import/' && options.method === 'POST') { result = { created: 1, updated: 0, errors: [] }; }
+    else if (path === '/pharmacy/purchases/') result = [];
     else if (path === '/pharmacy/prescriptions/') result = [];
     else if (path === '/doctor/prescriptions/') result = [];
     else if (path === '/doctor/reports/') result = [];
@@ -86,8 +95,40 @@ test('doctor workspace loads server data and only shows doctor routes', async ()
   await userEvent.click(screen.getByRole('button', { name: /sign in/i }));
   expect(await screen.findByRole('heading', { name: 'Overview' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Patients' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Prescriptions' })).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Reception' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Reports' })).not.toBeInTheDocument();
   expect(sessionStorage.getItem('medisync_access')).toBe('access-test');
+});
+
+test('patient details and database prescriptions are session-scoped', async () => {
+  signInAs(doctor);
+  render(<App />);
+  await screen.findByRole('heading', { name: 'Overview' });
+  await userEvent.click(screen.getByRole('button', { name: 'Patients' }));
+  expect(await screen.findByRole('heading', { name: /patient directory/i })).toBeInTheDocument();
+  expect(screen.getAllByText('Jamie Lee').length).toBeGreaterThan(0);
+  expect(screen.queryByText('PT-1')).not.toBeInTheDocument();
+  expect(screen.queryByText('Checkup')).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: /start session/i }));
+  expect(await screen.findByText('PT-1')).toBeInTheDocument();
+  expect(screen.getByText('Checkup')).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: /add medication/i }));
+  await userEvent.click(screen.getByRole('menuitem', { name: /new prescription/i }));
+  await userEvent.type(screen.getByLabelText('Medicine name'), 'Custom medication');
+  await userEvent.type(screen.getByPlaceholderText('e.g. Twice daily'), 'Once daily');
+  await userEvent.click(screen.getByRole('button', { name: 'Save prescription' }));
+  expect(await screen.findByText('Prescription saved to the patient record. Authorized doctors will see the updated medications.')).toBeInTheDocument();
+  expect(global.fetch).toHaveBeenCalledWith(expect.stringContaining('/doctor/prescriptions/'), expect.objectContaining({ method: 'POST' }));
+  expect(screen.getByText('Custom medication')).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: /end session/i }));
+  expect((await screen.findAllByText(/session ended at/i)).length).toBeGreaterThan(0);
+  expect(screen.queryByText('PT-1')).not.toBeInTheDocument();
+  expect(screen.queryByText('Checkup')).not.toBeInTheDocument();
+  expect(screen.queryByText('Custom medication')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /new prescription/i })).not.toBeInTheDocument();
+  expect(await screen.findByRole('button', { name: /start new session/i })).toBeInTheDocument();
+  expect(screen.getAllByText('Jamie Lee').length).toBeGreaterThan(0);
 });
 
 test('appointment creation uses a registered patient and reloads persisted API data', async () => {
@@ -114,17 +155,43 @@ test('reception dashboard registers a patient through the API', async () => {
   await userEvent.click(screen.getByRole('button', { name: /add patient/i }));
   await userEvent.type(screen.getByLabelText('Full Name *'), 'Morgan Reed');
   await userEvent.type(screen.getByLabelText('Age *'), '38');
+  await userEvent.selectOptions(screen.getByLabelText('Assigned doctor *'), '11');
   await userEvent.click(screen.getByRole('button', { name: /register patient/i }));
-  await waitFor(() => expect(global.fetch).toHaveBeenCalledWith(expect.stringContaining('/patients/'), expect.objectContaining({ method: 'POST' })));
+  await waitFor(() => expect(global.fetch).toHaveBeenCalledWith(expect.stringContaining('/patients/'), expect.objectContaining({ method: 'POST', body: expect.stringContaining('\"doctor_id\":\"11\"') })));
 });
 
 test('pharmacy inventory is rendered from API responses', async () => {
   signInAs(pharmacist);
   render(<App />);
-  await screen.findByRole('heading', { name: 'Pharmacy' });
+  await screen.findByRole('heading', { name: 'Dashboard' });
+  expect(screen.queryByRole('button', { name: 'IMS' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'POS' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Purchase' })).toBeInTheDocument();
+  await userEvent.click(await screen.findByRole('button', { name: 'Inventory' }));
   const inventory = await screen.findByRole('table');
   expect(within(inventory).getByText('Amoxicillin')).toBeInTheDocument();
   expect(within(inventory).queryByText('Metformin')).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: 'POS' }));
+  expect(await screen.findByRole('heading', { name: 'New cash sale' })).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: /Amoxicillin/ }));
+  await userEvent.clear(screen.getByLabelText('Quantity of Amoxicillin'));
+  await userEvent.type(screen.getByLabelText('Quantity of Amoxicillin'), '2');
+  await userEvent.clear(screen.getByLabelText('Sale discount'));
+  await userEvent.type(screen.getByLabelText('Sale discount'), '1');
+  await userEvent.click(screen.getByRole('button', { name: 'Complete cash sale and create bill' }));
+  expect(await screen.findByRole('heading', { name: 'Cash sale bill' })).toBeInTheDocument();
+  expect(screen.getByText('POS-TEST-31')).toBeInTheDocument();
+  expect(global.fetch).toHaveBeenCalledWith(expect.stringContaining('/pharmacy/sales/'), expect.objectContaining({ method: 'POST', body: expect.stringContaining('\"quantity\":2') }));
+  await userEvent.click(screen.getByRole('button', { name: 'Close bill' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Purchase' }));
+  expect(await screen.findByRole('heading', { name: 'Receive a purchase' })).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: 'Excel import' }));
+  expect(await screen.findByRole('heading', { name: 'Import medicines and stock' })).toBeInTheDocument();
+  const spreadsheet = new File(['name,category,stock\nTest Medicine,General,5'], 'inventory.csv', { type: 'text/csv' });
+  await userEvent.upload(screen.getByLabelText('Spreadsheet file'), spreadsheet);
+  await userEvent.click(screen.getByRole('button', { name: 'Import spreadsheet' }));
+  expect(await screen.findByText('Imported 1 new medicines and updated 0.')).toBeInTheDocument();
+  expect(global.fetch).toHaveBeenCalledWith(expect.stringContaining('/pharmacy/import/'), expect.objectContaining({ method: 'POST', body: expect.any(FormData) }));
 });
 
 test('patient can register, view health history and manage doctor consent', async () => {
@@ -159,6 +226,7 @@ test('hospital portal registers patients and opens hospital-scoped records', asy
   await userEvent.click(screen.getByRole('button', { name: 'Medical records' }));
   await userEvent.click(screen.getAllByRole('button', { name: /view records/i })[0]);
   expect(await screen.findByRole('heading', { name: 'Taylor Reed' })).toBeInTheDocument();
+  expect(screen.queryByRole('heading', { name: 'Reports' })).not.toBeInTheDocument();
   await userEvent.click(screen.getByRole('button', { name: 'Close patient records' }));
   await userEvent.click(screen.getByRole('button', { name: 'Profile & settings' }));
   await userEvent.clear(screen.getByLabelText('Organization name'));
@@ -179,7 +247,7 @@ test('doctor starts an appointment and completes the consultation with a prescri
   await userEvent.clear(screen.getByLabelText('Primary Diagnosis *'));
   await userEvent.type(screen.getByLabelText('Primary Diagnosis *'), 'Acute sinusitis');
   await userEvent.click(screen.getByRole('button', { name: /add medication/i }));
-  await userEvent.selectOptions(screen.getAllByRole('combobox')[0], '3');
+  await userEvent.type(screen.getByLabelText('Medicine name'), 'Amoxicillin');
   await userEvent.click(screen.getByRole('button', { name: /complete appointment/i }));
   await waitFor(() => expect(global.fetch).toHaveBeenCalledWith(expect.stringContaining('/doctor/consultations/'), expect.objectContaining({ method: 'POST' })));
   expect(await screen.findByText(/appointment completed and consultation saved/i)).toBeInTheDocument();

@@ -1,7 +1,7 @@
 from django.db.models import Q
 from django.http import JsonResponse
 from django.utils import timezone
-from hospital.models import AuditLog, HospitalOrganization, PatientConsent, UserProfile
+from hospital.models import Appointment, AuditLog, HospitalOrganization, PatientConsent, UserProfile
 
 
 def json_response(data, status=200):
@@ -37,6 +37,13 @@ def patient_accessible_by_doctor(patient, profile):
         or patient.appointments.filter(doctor=profile).exclude(status__in=['Cancelled', 'No Show']).exists()
         or PatientConsent.objects.filter(patient=patient, granted_to=profile, revoked_at__isnull=True)
           .filter(Q(expires_at__isnull=True) | Q(expires_at__gt=timezone.now())).exists()
+    )
+
+
+def patient_has_active_doctor_session(patient, profile):
+    return bool(
+        patient.care_sessions.filter(doctor=profile, ended_at__isnull=True).exists()
+        or Appointment.objects.filter(patient=patient, doctor=profile, status='In Progress').exists()
     )
 
 

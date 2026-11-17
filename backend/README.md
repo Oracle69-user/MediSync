@@ -32,9 +32,9 @@ python manage.py migrate
 python manage.py createsuperuser
 ```
 
-After migrations, run `python manage.py seed_demo_accounts` to create the hackathon accounts: doctor `saroj.thapa` / `test123`, hospital `suju` / `test123`, and receptionist `receptionist.alex` / `test123`. Passwords are saved through Django's password hasher. The command is idempotent and only associates the repository's known sample patients with Suju Hospital; it does not claim unrelated patient records.
+After migrations, run `python manage.py seed_demo_accounts` to create local accounts: doctor `saroj.thapa` / `test123`, receptionist `receptionist.alex` / `test123`, IMS/pharmacy `pharma.sam` / `test123`, and hospital `suju` / `test123`. Passwords are saved through Django's password hasher. The command is idempotent and creates accounts only; it does not populate patient or inventory records.
 
-To populate the existing sample patient, appointment, inventory, and clinical history records first, set a unique `MEDISYNC_SEED_PASSWORD` (at least 12 characters) and run `python manage.py seed_data`, then run `python manage.py seed_demo_accounts`. The demo accounts are for local hackathon presentations only; do not use their fixed passwords in a deployed environment.
+`python manage.py seed_data` is an optional sample-data generator for isolated development only. The demo accounts are for local presentations; do not use their fixed passwords in a deployed environment.
 
 Run the backend with `python manage.py runserver 127.0.0.1:8000`. The React app uses `http://127.0.0.1:8000/api` by default; set `REACT_APP_API_URL` in `frontend/.env.local` to override it.
 
@@ -45,6 +45,7 @@ Run the backend with `python manage.py runserver 127.0.0.1:8000`. The React app 
 - `POST /api/auth/refresh/` rotates JWTs. `POST /api/auth/logout/` blacklists the current refresh token.
 - Clinical workflows live under `/api/patients/`, `/api/appointments/`, and `/api/doctor/`.
 - Receptionists manage their hospital's patients and appointments. Appointments move from `Scheduled` or `Confirmed` to `In Progress` when the assigned doctor starts the visit, then to `Completed` when the doctor saves the consultation. The completion timestamp and consultation are stored together.
+- Doctors start a persisted patient care session before the patient workspace returns clinical details. Session-scoped prescription changes are written to shared `Prescription` and `PrescriptionItem` records, so other doctors with patient authorization see them in their next session. Ending a session revokes record and prescription-write access for that session.
 - Inventory and fulfillment live under `/api/medicines/` and `/api/pharmacy/`.
 - OpenAPI schema: `/api/schema/`; interactive docs: `/api/docs/`; ReDoc: `/api/redoc/`.
 

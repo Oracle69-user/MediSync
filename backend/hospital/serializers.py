@@ -82,8 +82,8 @@ class AppointmentUpdateInputSerializer(serializers.Serializer):
 
 
 class PrescriptionItemInputSerializer(serializers.Serializer):
-    medicine_id = serializers.IntegerField(required=False)
-    medicine_name = serializers.CharField(required=False, allow_blank=True)
+    medicine_id = serializers.CharField(required=False, allow_blank=True)
+    medicine_name = serializers.CharField(required=False, allow_blank=True, max_length=150)
     dosage = serializers.CharField(max_length=100, required=False, default='1 tablet')
     frequency = serializers.CharField(max_length=100, required=False, default='Once daily')
     duration = serializers.CharField(max_length=100, required=False, default='7 days')
@@ -92,14 +92,25 @@ class PrescriptionItemInputSerializer(serializers.Serializer):
     instructions = serializers.CharField(required=False, allow_blank=True)
 
     def validate(self, attrs):
+        medicine_id = str(attrs.get('medicine_id', '')).strip()
+        if medicine_id:
+            if medicine_id.isdigit():
+                attrs['medicine_id'] = int(medicine_id)
+            else:
+                if not attrs.get('medicine_name'):
+                    attrs['medicine_name'] = medicine_id
+                attrs.pop('medicine_id', None)
+        if attrs.get('medicine_name') is not None:
+            attrs['medicine_name'] = attrs['medicine_name'].strip()
         if not attrs.get('medicine_id') and not attrs.get('medicine_name'):
-            raise serializers.ValidationError('Select a medicine.')
+            raise serializers.ValidationError('Enter a medicine name.')
         return attrs
 
 
 class ConsultationInputSerializer(serializers.Serializer):
     patient_id = serializers.CharField()
     appointment_id = serializers.IntegerField(required=False, allow_null=True)
+    session_id = serializers.IntegerField(required=False)
     diagnosis = serializers.CharField()
     symptoms = serializers.CharField(required=False, allow_blank=True)
     treatment = serializers.CharField(required=False, allow_blank=True)
@@ -111,5 +122,7 @@ class ConsultationInputSerializer(serializers.Serializer):
 
 class PrescriptionInputSerializer(serializers.Serializer):
     patient_id = serializers.CharField()
+    session_id = serializers.IntegerField()
+    prescription_id = serializers.IntegerField(required=False)
     notes = serializers.CharField(required=False, allow_blank=True)
     items = PrescriptionItemInputSerializer(many=True, allow_empty=False)

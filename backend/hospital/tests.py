@@ -1,11 +1,14 @@
 from decimal import Decimal
 from datetime import timedelta
+from io import BytesIO
+import zipfile
 
 from django.contrib.auth.models import User
 from django.test import TestCase, Client
 from django.utils import timezone
 from django.db import connection
 from django.core.management import call_command
+from django.core.files.uploadedfile import SimpleUploadedFile
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from .models import (
@@ -74,9 +77,13 @@ class HospitalSystemTests(TestCase):
         }, content_type='application/json', **self.auth(self.rec_token))
         self.assertEqual(registered.status_code, 201)
         self.assertEqual(registered.json()['assigned_doctor']['title'], self.doc.title)
+        self.assertTrue(Patient.objects.filter(patient_id=registered.json()['id'], hospital=self.hospital, assigned_doctor=self.doc).exists())
+        doctor_patients = self.client.get('/api/doctor/assigned-patients/', **self.auth(self.doc_token))
+        self.assertEqual(doctor_patients.status_code, 200)
+        self.assertTrue(any(item['id'] == registered.json()['id'] for item in doctor_patients.json()))
         created = self.client.post('/api/appointments/', {
             'patient_id': registered.json()['id'], 'doctor_id': self.doc.id,
-            'date': timezone.now().date().isoformat(), 'time': '10:00', 'reason': 'Follow-up'
+            'date': timezone.localdate().isoformat(), 'time': '10:00', 'reason': 'Follow-up'
         }, content_type='application/json', **self.auth(self.rec_token))
         self.assertEqual(created.status_code, 201)
         changed = self.client.patch(f"/api/appointments/{created.json()['id']}/status/", {'status': 'Cancelled'}, content_type='application/json', **self.auth(self.rec_token))
@@ -118,11 +125,115 @@ class HospitalSystemTests(TestCase):
         receptionist_list = self.client.get('/api/appointments/', **self.auth(self.rec_token))
         row = next(item for item in receptionist_list.json() if item['id'] == appt_id)
         self.assertEqual(row['status'], 'Completed')
+        self.client.post(f'/api/doctor/patients/{patient_id}/sessions/', {}, content_type='application/json', **self.auth(self.doc_token))
         self.assertEqual(len(self.client.get(f'/api/doctor/patients/{patient_id}/history/', **self.auth(self.doc_token)).json()['consultations']), 1)
 
+    def test_session_scoped_prescriptions_persist_and_are_shared_with_authorized_doctors(self):
+        pending = self.client.get(f'/api/doctor/patients/{self.patient.patient_id}/sessions/', **self.auth(self.doc_token))
+        self.assertEqual(pending.json()['status'], 'Pending')
+        self.assertEqual(self.client.get(f'/api/doctor/patients/{self.patient.patient_id}/history/', **self.auth(self.doc_token)).status_code, 409)
+        directory_row = self.client.get('/api/doctor/assigned-patients/', **self.auth(self.doc_token)).json()[0]
+        self.assertNotIn('condition', directory_row)
+        started = self.client.post(f'/api/doctor/patients/{self.patient.patient_id}/sessions/', {}, content_type='application/json', **self.auth(self.doc_token))
+        self.assertEqual(started.status_code, 201)
+        session_id = started.json()['id']
+        before = self.client.get(f'/api/doctor/patients/{self.patient.patient_id}/sessions/{session_id}/records/', **self.auth(self.doc_token))
+        self.assertEqual(before.status_code, 200)
+        created = self.client.post('/api/doctor/prescriptions/', {
+            'patient_id': self.patient.patient_id, 'session_id': session_id,
+            'notes': 'Take with food',
+            'items': [{'medicine_id': self.med_amox.id, 'dosage': '500 mg', 'frequency': 'Twice daily', 'duration': '7 days', 'quantity': 14}],
+        }, content_type='application/json', **self.auth(self.doc_token))
+        self.assertEqual(created.status_code, 201)
+        rx_id = created.json()['id']
+        updated = self.client.post('/api/doctor/prescriptions/', {
+            'patient_id': self.patient.patient_id, 'session_id': session_id, 'prescription_id': rx_id,
+            'notes': 'Updated directions',
+            'items': [{'medicine_id': self.med_amox.id, 'dosage': '250 mg', 'frequency': 'Once daily', 'duration': '5 days', 'quantity': 5}],
+        }, content_type='application/json', **self.auth(self.doc_token))
+        self.assertEqual(updated.status_code, 200)
+        self.assertEqual(updated.json()['items'][0]['dosage'], '250 mg')
+
+        other_user = User.objects.create_user('dr.shared', password='doctor-password-2')
+        other_doctor = UserProfile.objects.create(user=other_user, role='doctor', title='Dr. Shared')
+        other_token = str(RefreshToken.for_user(other_user).access_token)
+        PatientConsent.objects.create(patient=self.patient, granted_to=other_doctor, purpose='Shared care')
+        other_session = self.client.post(f'/api/doctor/patients/{self.patient.patient_id}/sessions/', {}, content_type='application/json', **self.auth(other_token))
+        self.assertEqual(other_session.status_code, 201)
+        shared = self.client.get(f"/api/doctor/patients/{self.patient.patient_id}/sessions/{other_session.json()['id']}/records/", **self.auth(other_token))
+        self.assertEqual(shared.status_code, 200)
+        self.assertEqual(shared.json()['prescriptions'][0]['items'][0]['dosage'], '250 mg')
+
+        ended = self.client.post(f'/api/doctor/sessions/{session_id}/end/', {}, content_type='application/json', **self.auth(self.doc_token))
+        self.assertEqual(ended.status_code, 200)
+        self.assertEqual(self.client.get(f'/api/doctor/patients/{self.patient.patient_id}/sessions/', **self.auth(self.doc_token)).json()['status'], 'Ended')
+        denied_records = self.client.get(f'/api/doctor/patients/{self.patient.patient_id}/sessions/{session_id}/records/', **self.auth(self.doc_token))
+        self.assertEqual(denied_records.status_code, 409)
+        self.assertEqual(self.client.get(f'/api/doctor/patients/{self.patient.patient_id}/history/', **self.auth(self.doc_token)).status_code, 409)
+        denied_write = self.client.post('/api/doctor/prescriptions/', {
+            'patient_id': self.patient.patient_id, 'session_id': session_id,
+            'items': [{'medicine_id': self.med_amox.id, 'dosage': '100 mg', 'frequency': 'Daily', 'duration': '1 day', 'quantity': 1}],
+        }, content_type='application/json', **self.auth(self.doc_token))
+        self.assertEqual(denied_write.status_code, 409)
+
+    def test_typed_prescription_medicine_is_saved_and_shared_with_authorized_doctor(self):
+        started = self.client.post(
+            f'/api/doctor/patients/{self.patient.patient_id}/sessions/',
+            {}, content_type='application/json', **self.auth(self.doc_token),
+        )
+        self.assertEqual(started.status_code, 201)
+        response = self.client.post('/api/doctor/prescriptions/', {
+            'patient_id': self.patient.patient_id,
+            'session_id': started.json()['id'],
+            'items': [{
+                'medicine_id': 'Physician Typed Medicine', 'dosage': '10 mg',
+                'frequency': 'Once daily', 'duration': '5 days', 'quantity': 5,
+            }],
+        }, content_type='application/json', **self.auth(self.doc_token))
+        self.assertEqual(response.status_code, 201)
+        medicine = Medicine.objects.get(name='Physician Typed Medicine')
+        self.assertEqual(medicine.stock, 0)
+        self.assertEqual(response.json()['items'][0]['medicine_name'], medicine.name)
+
+        consultation = self.client.post('/api/doctor/consultations/', {
+            'patient_id': self.patient.patient_id,
+            'session_id': started.json()['id'],
+            'diagnosis': 'Routine review',
+            'prescriptions': [{
+                'medicine_id': 'Consultation Typed Medicine', 'dosage': '5 mg',
+                'frequency': 'Once daily', 'duration': '3 days', 'quantity': 3,
+            }],
+        }, content_type='application/json', **self.auth(self.doc_token))
+        self.assertEqual(consultation.status_code, 201)
+        self.assertEqual(consultation.json()['prescription']['items'][0]['medicine_name'], 'Consultation Typed Medicine')
+
+        other_user = User.objects.create_user('dr.typed.shared', password='doctor-password-3')
+        other_doctor = UserProfile.objects.create(user=other_user, role='doctor', title='Dr. Typed Shared')
+        other_token = str(RefreshToken.for_user(other_user).access_token)
+        PatientConsent.objects.create(patient=self.patient, granted_to=other_doctor, purpose='Shared typed medication')
+        other_session = self.client.post(
+            f'/api/doctor/patients/{self.patient.patient_id}/sessions/',
+            {}, content_type='application/json', **self.auth(other_token),
+        )
+        self.assertEqual(other_session.status_code, 201)
+        records = self.client.get(
+            f"/api/doctor/patients/{self.patient.patient_id}/sessions/{other_session.json()['id']}/records/",
+            **self.auth(other_token),
+        )
+        self.assertEqual(records.status_code, 200)
+        shared_medicine_names = [
+            item['medicine_name']
+            for prescription in records.json()['prescriptions']
+            for item in prescription['items']
+        ]
+        self.assertIn(medicine.name, shared_medicine_names)
+        self.assertIn('Consultation Typed Medicine', shared_medicine_names)
+
     def test_consultation_history_and_encryption_at_rest(self):
+        session = self.client.post(f'/api/doctor/patients/{self.patient.patient_id}/sessions/', {}, content_type='application/json', **self.auth(self.doc_token))
+        self.assertEqual(session.status_code, 201)
         response = self.client.post('/api/doctor/consultations/', {
-            'patient_id': self.patient.patient_id, 'diagnosis': 'Bacterial bronchitis', 'symptoms': 'Cough and fever',
+            'patient_id': self.patient.patient_id, 'session_id': session.json()['id'], 'diagnosis': 'Bacterial bronchitis', 'symptoms': 'Cough and fever',
             'treatment': 'Rest and fluids', 'prescriptions': [{'medicine_id': self.med_amox.id, 'quantity': 14}]
         }, content_type='application/json', **self.auth(self.doc_token))
         self.assertEqual(response.status_code, 201)
@@ -154,6 +265,8 @@ class HospitalSystemTests(TestCase):
             'doctor_id': other.id, 'purpose': 'Referral'
         }, content_type='application/json', **self.auth(patient_token))
         self.assertEqual(grant.status_code, 201)
+        other_session = self.client.post(f'/api/doctor/patients/{self.patient.patient_id}/sessions/', {}, content_type='application/json', **self.auth(other_token))
+        self.assertEqual(other_session.status_code, 201)
         self.assertEqual(self.client.get(endpoint, **self.auth(other_token)).status_code, 200)
         revoked = self.client.delete(f"/api/patients/{self.patient.patient_id}/consents/{grant.json()['id']}/", **self.auth(patient_token))
         self.assertEqual(revoked.status_code, 200)
@@ -176,6 +289,69 @@ class HospitalSystemTests(TestCase):
         self.assertEqual(self.med_amox.stock, 115)
         self.assertTrue(StockTransaction.objects.filter(medicine=self.med_amox).exists())
 
+    def test_pharmacy_pos_sale_and_spreadsheet_import_are_persisted(self):
+        sold = self.client.post('/api/pharmacy/sales/', {
+            'payment_method': 'Cash',
+            'customer_name': 'Walk-in Customer',
+            'discount': '5.00',
+            'items': [{'medicine_id': self.med_amox.id, 'quantity': 2}],
+        }, content_type='application/json', **self.auth(self.pharma_token))
+        self.assertEqual(sold.status_code, 201, sold.content)
+        self.assertEqual(Decimal(str(sold.json()['subtotal'])), Decimal('25.00'))
+        self.assertEqual(Decimal(str(sold.json()['discount'])), Decimal('5.00'))
+        self.assertEqual(Decimal(str(sold.json()['total'])), Decimal('20.00'))
+        self.assertEqual(sold.json()['customer_name'], 'Walk-in Customer')
+        self.med_amox.refresh_from_db()
+        self.assertEqual(self.med_amox.stock, 98)
+        self.assertTrue(StockTransaction.objects.filter(medicine=self.med_amox, reference=sold.json()['reference']).exists())
+        dashboard = self.client.get('/api/pharmacy/dashboard/', **self.auth(self.pharma_token)).json()
+        self.assertEqual(dashboard['sales_today'], 1)
+        self.assertEqual(Decimal(str(dashboard['revenue_today'])), Decimal('20.00'))
+
+        imported = self.client.post('/api/pharmacy/import/', {'rows': [
+            {'name': 'Amoxicillin', 'stock': 10},
+            {'name': 'Imported Vitamin', 'category': 'General', 'stock': 20, 'unit_price': '3.50',
+             'expiry_date': (timezone.now().date() + timedelta(days=400)).isoformat()},
+        ]}, content_type='application/json', **self.auth(self.pharma_token))
+        self.assertEqual(imported.status_code, 200, imported.content)
+        self.assertEqual(imported.json()['updated'], 1)
+        self.assertEqual(imported.json()['created'], 1)
+        self.med_amox.refresh_from_db()
+        self.assertEqual(self.med_amox.stock, 108)
+        self.assertTrue(Medicine.objects.filter(name='Imported Vitamin', stock=20).exists())
+
+        purchase = self.client.post('/api/pharmacy/purchases/', {
+            'supplier': 'Northwind Medical',
+            'items': [{'medicine_id': self.med_amox.id, 'quantity': 12, 'unit_cost': '8.25'}],
+        }, content_type='application/json', **self.auth(self.pharma_token))
+        self.assertEqual(purchase.status_code, 201, purchase.content)
+        self.med_amox.refresh_from_db()
+        self.assertEqual(self.med_amox.stock, 120)
+        self.assertEqual(self.med_amox.unit_price, Decimal('12.50'))
+        self.assertTrue(StockTransaction.objects.filter(medicine=self.med_amox, reference=purchase.json()['reference']).exists())
+
+        workbook = BytesIO()
+        with zipfile.ZipFile(workbook, 'w') as archive:
+            archive.writestr('xl/workbook.xml', '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Inventory" sheetId="1" r:id="rId1"/></sheets></workbook>')
+            archive.writestr('xl/_rels/workbook.xml.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet1.xml" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"/></Relationships>')
+            archive.writestr('xl/worksheets/sheet1.xml', '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>name</t></is></c><c r="B1" t="inlineStr"><is><t>stock</t></is></c><c r="C1" t="inlineStr"><is><t>unit_price</t></is></c><c r="D1" t="inlineStr"><is><t>expiry_date</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>XLSX Medicine</t></is></c><c r="B2"><v>8</v></c><c r="C2"><v>4.25</v></c><c r="D2" t="inlineStr"><is><t>2027-12-31</t></is></c></row></sheetData></worksheet>')
+        upload = SimpleUploadedFile('inventory.xlsx', workbook.getvalue(), content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+        xlsx_import = self.client.post('/api/pharmacy/import/', {'file': upload}, **self.auth(self.pharma_token))
+        self.assertEqual(xlsx_import.status_code, 200, xlsx_import.content)
+        self.assertTrue(Medicine.objects.filter(name='XLSX Medicine', stock=8).exists())
+
+    def test_pharmacy_can_deliver_prescription_items_individually(self):
+        prescription = Prescription.objects.create(prescription_number='RX-DELIVER-1', patient=self.patient, doctor=self.doc)
+        first = PrescriptionItem.objects.create(prescription=prescription, medicine=self.med_amox, dosage='500 mg', frequency='Daily', duration='5 days', quantity_prescribed=5)
+        second_medicine = Medicine.objects.create(name='Cetirizine', category='Allergy', stock=20, min_threshold=2, unit_price=Decimal('3.00'), expiry_date=timezone.localdate() + timedelta(days=100))
+        PrescriptionItem.objects.create(prescription=prescription, medicine=second_medicine, dosage='10 mg', frequency='Daily', duration='5 days', quantity_prescribed=5)
+        response = self.client.post(f'/api/pharmacy/prescriptions/{prescription.id}/items/{first.id}/deliver/', {}, content_type='application/json', **self.auth(self.pharma_token))
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()['prescription']['status'], 'Partially Dispensed')
+        self.med_amox.refresh_from_db()
+        self.assertEqual(self.med_amox.stock, 95)
+        self.assertEqual(response.json()['item']['quantity_dispensed'], 5)
+
     def test_demo_accounts_authenticate_and_open_role_scoped_dashboards(self):
         call_command('seed_demo_accounts', verbosity=0)
         doctor_login = self.client.post('/api/auth/login/', {
@@ -191,6 +367,10 @@ class HospitalSystemTests(TestCase):
         self.assertEqual(doctor_login.json()['user']['title'], 'Saroj Thapa')
         self.assertEqual(hospital_login.status_code, 200)
         self.assertEqual(receptionist_login.status_code, 200)
+        pharmacist_login = self.client.post('/api/auth/login/', {
+            'username': 'pharma.sam', 'password': 'test123', 'role': 'pharmacist'
+        }, content_type='application/json')
+        self.assertEqual(pharmacist_login.status_code, 200)
         self.assertEqual(hospital_login.json()['user']['title'], 'Suju Hospital')
         self.assertEqual(self.client.post('/api/auth/login/', {
             'username': 'suju', 'password': 'test123', 'role': 'doctor'
@@ -201,6 +381,7 @@ class HospitalSystemTests(TestCase):
         self.assertEqual(self.client.get('/api/doctor/dashboard/', **self.auth(doctor_token)).status_code, 200)
         self.assertEqual(self.client.get('/api/hospital/dashboard/', **self.auth(hospital_token)).status_code, 200)
         self.assertEqual(self.client.get('/api/reception/overview/', **self.auth(receptionist_token)).status_code, 200)
+        self.assertEqual(self.client.get('/api/pharmacy/dashboard/', **self.auth(pharmacist_login.json()['access'])).status_code, 200)
         profile_update = self.client.patch('/api/hospital/profile/', {
             'name': 'Suju General Hospital', 'address': 'Central Road', 'phone': '555-0100'
         }, content_type='application/json', **self.auth(hospital_token))

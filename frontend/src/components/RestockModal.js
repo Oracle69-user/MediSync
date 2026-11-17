@@ -85,7 +85,7 @@ export function RestockModal({ medicine, onClose, onUpdate }) {
           <input
             value={reference}
             onChange={(e) => setReference(e.target.value)}
-            placeholder={action === 'ADD' ? 'e.g. Purchase Order #PO-8821' : 'e.g. Shrinkage Report #SR-102'}
+            placeholder={action === 'ADD' ? 'e.g. Purchase Order #PO-8821' : 'e.g. Stock Adjustment #SA-102'}
           />
         </label>
 

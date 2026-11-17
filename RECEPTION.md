@@ -23,8 +23,12 @@ Appointment statuses are `Scheduled`, `Confirmed`, `In Progress`, `Completed`, `
 | `POST` | `/api/patients/<id>/assign-doctor/` | Assign a hospital doctor |
 | `GET` / `POST` | `/api/appointments/` | List scoped appointments / book an appointment |
 | `PATCH` | `/api/appointments/<id>/status/` | Reschedule/cancel as receptionist or start as assigned doctor |
-| `GET` | `/api/doctor/patients/<id>/history/` | Read history when assigned, consented, or linked to an active/completed appointment |
+| `GET` | `/api/doctor/patients/<id>/history/` | Read history during an active patient session or an in-progress appointment (with patient authorization) |
+| `GET` / `POST` | `/api/doctor/patients/<id>/sessions/` | Read session state / start a persisted, authorized care session |
+| `GET` | `/api/doctor/patients/<id>/sessions/<session>/records/` | Read clinical details only while that session remains active |
+| `POST` | `/api/doctor/sessions/<session>/end/` | End the session and revoke its record and prescription-write access |
+| `POST` | `/api/doctor/prescriptions/` | Create or update a prescription while its patient session is active |
 | `POST` | `/api/doctor/consultations/` | Save a consultation and optionally complete its in-progress appointment |
 | `GET` | `/api/reception/overview/` | Hospital-scoped reception statistics and recent patients |
 
-All endpoints require JWT authentication. The server enforces role, organization, and patient access; frontend visibility is not treated as authorization. Run `python manage.py test hospital` to verify the receptionist-to-doctor appointment workflow.
+All endpoints require JWT authentication. The server enforces role, organization, patient access, and active session state; frontend visibility is not treated as authorization. Run `python manage.py test hospital` to verify the receptionist-to-doctor appointment workflow.

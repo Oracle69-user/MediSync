@@ -2,13 +2,18 @@ import React, { useState, useEffect } from 'react';
 import { Icon, Avatar, Status, EmptyState } from './common';
 import { api } from '../api';
 
-export function MedicalHistoryModal({ patientId, onClose, onStartConsultation }) {
-  const [history, setHistory] = useState(null);
-  const [loading, setLoading] = useState(true);
+export function MedicalHistoryModal({ patientId, initialHistory = null, onClose, onStartConsultation }) {
+  const [history, setHistory] = useState(initialHistory);
+  const [loading, setLoading] = useState(!initialHistory);
   const [error, setError] = useState('');
   const [tab, setTab] = useState('consultations'); // consultations | prescriptions | appointments
 
   useEffect(() => {
+    if (initialHistory) {
+      setHistory(initialHistory);
+      setLoading(false);
+      return undefined;
+    }
     let mounted = true;
     setLoading(true);
     api.getPatientHistory(patientId)
@@ -25,7 +30,7 @@ export function MedicalHistoryModal({ patientId, onClose, onStartConsultation })
         }
       });
     return () => { mounted = false; };
-  }, [patientId]);
+  }, [patientId, initialHistory]);
 
   const patient = history?.patient;
   const consultations = history?.consultations || [];
@@ -73,7 +78,6 @@ export function MedicalHistoryModal({ patientId, onClose, onStartConsultation })
                     type="button"
                     className="soft-button"
                     onClick={() => {
-                      onClose();
                       if (onStartConsultation) onStartConsultation(patient);
                     }}
                   >
