@@ -11,10 +11,34 @@ def endpoint(view, methods, request=None):
 
 
 urlpatterns = [
+    # Dashboard
     path('pharmacy/dashboard/', endpoint(views.pharmacy_dashboard, ['GET']), name='pharmacy_dashboard'),
+
+    # Medicine CRUD
     path('medicines/', endpoint(views.medicines_list_create, ['GET', 'POST']), name='medicines_list_create'),
     path('medicines/<int:med_id>/', endpoint(views.medicine_detail, ['GET', 'PUT', 'PATCH', 'DELETE']), name='medicine_detail'),
     path('medicines/<int:med_id>/stock/', endpoint(views.medicine_stock_update, ['POST']), name='medicine_stock_update'),
+
+    # Batch management (FIFO)
+    path('pharmacy/batches/', endpoint(views.batches_list_create, ['GET', 'POST']), name='batches_list_create'),
+    path('pharmacy/batches/<int:batch_id>/', endpoint(views.batch_detail, ['GET', 'PUT', 'PATCH']), name='batch_detail'),
+
+    # Supplier CRUD
+    path('pharmacy/suppliers/', endpoint(views.suppliers_list_create, ['GET', 'POST']), name='suppliers_list_create'),
+    path('pharmacy/suppliers/<int:supplier_id>/', endpoint(views.supplier_detail, ['GET', 'PUT', 'PATCH', 'DELETE']), name='supplier_detail'),
+
+    # Prescriptions
     path('pharmacy/prescriptions/', endpoint(views.pharmacy_prescriptions_list, ['GET']), name='pharmacy_prescriptions_list'),
     path('pharmacy/prescriptions/<int:rx_id>/fulfill/', endpoint(views.pharmacy_fulfill_prescription, ['POST']), name='pharmacy_fulfill_prescription'),
+
+    # Inventory Alerts
+    path('pharmacy/alerts/', endpoint(views.inventory_alerts_list, ['GET']), name='inventory_alerts_list'),
+    path('pharmacy/alerts/<int:alert_id>/resolve/', endpoint(views.inventory_alert_resolve, ['POST']), name='inventory_alert_resolve'),
+    path('pharmacy/scan/', endpoint(views.run_inventory_scan, ['POST']), name='run_inventory_scan'),
+
+    # Stock movement log
+    path('pharmacy/transactions/', endpoint(views.stock_transactions_list, ['GET']), name='stock_transactions_list'),
+
+    # Reorder rules
+    path('pharmacy/reorder-rules/', endpoint(views.reorder_rules_list_create, ['GET', 'POST']), name='reorder_rules'),
 ]

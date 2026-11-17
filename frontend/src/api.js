@@ -98,6 +98,23 @@ export const api = {
   updateStock: (id, action, quantity, notes = '', reference = '') => request(`/medicines/${id}/stock/`, 'POST', { action, quantity, notes, reference }),
   getPharmacyPrescriptions: (params = {}) => request(`/pharmacy/prescriptions/${query(params)}`),
   fulfillPrescription: (id) => request(`/pharmacy/prescriptions/${id}/fulfill/`, 'POST', {}),
+  // Batch management
+  getBatches: (params = {}) => request(`/pharmacy/batches/${query(params)}`),
+  receiveBatch: (data) => request('/pharmacy/batches/', 'POST', data),
+  updateBatch: (id, data) => request(`/pharmacy/batches/${id}/`, 'PATCH', data),
+  // Suppliers
+  getSuppliers: (params = {}) => request(`/pharmacy/suppliers/${query(params)}`),
+  createSupplier: (data) => request('/pharmacy/suppliers/', 'POST', data),
+  updateSupplier: (id, data) => request(`/pharmacy/suppliers/${id}/`, 'PATCH', data),
+  // Inventory Alerts
+  getInventoryAlerts: (params = {}) => request(`/pharmacy/alerts/${query(params)}`),
+  resolveAlert: (id) => request(`/pharmacy/alerts/${id}/resolve/`, 'POST', {}),
+  runInventoryScan: () => request('/pharmacy/scan/', 'POST', {}),
+  // Stock transactions
+  getStockTransactions: (params = {}) => request(`/pharmacy/transactions/${query(params)}`),
+  // Reorder rules
+  getReorderRules: () => request('/pharmacy/reorder-rules/'),
+  createReorderRule: (data) => request('/pharmacy/reorder-rules/', 'POST', data),
   getHospitalDashboard: () => request('/hospital/dashboard/'),
   updateHospitalProfile: (data) => request('/hospital/profile/', 'PATCH', data),
   getHospitalDoctors: (params = {}) => request(`/hospital/doctors/${query(params)}`),

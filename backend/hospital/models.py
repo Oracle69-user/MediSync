@@ -469,3 +469,176 @@ class MedicineOrderItem(models.Model):
     medicine = models.ForeignKey(Medicine, on_delete=models.PROTECT, related_name='order_items')
     quantity = models.PositiveIntegerField()
     unit_price = models.DecimalField(max_digits=10, decimal_places=2)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Batch-level Inventory, FIFO Dispensing & Smart Alert models
+# ─────────────────────────────────────────────────────────────────────────────
+
+class Supplier(models.Model):
+    """External medicine supplier / distributor."""
+    name = models.CharField(max_length=200)
+    contact_person = models.CharField(max_length=150, blank=True)
+    email = models.EmailField(blank=True)
+    phone = models.CharField(max_length=30, blank=True)
+    address = models.TextField(blank=True)
+    license_number = models.CharField(max_length=80, unique=True, blank=True, null=True)
+    is_active = models.BooleanField(default=True)
+    lead_time_days = models.SmallIntegerField(default=7)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return self.name
+
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'name': self.name,
+            'contact_person': self.contact_person,
+            'email': self.email,
+            'phone': self.phone,
+            'address': self.address,
+            'lead_time_days': self.lead_time_days,
+            'is_active': self.is_active,
+        }
+
+
+class MedicineBatch(models.Model):
+    """
+    One physical batch of a medicine received from a supplier.
+    quantity_on_hand is decremented atomically on each dispense.
+    Sorted FEFO (earliest expiry first) by default.
+    """
+    STATUS_CHOICES = [
+        ('active', 'Active'),
+        ('quarantine', 'Quarantine'),
+        ('expired', 'Expired'),
+        ('depleted', 'Depleted'),
+    ]
+
+    medicine = models.ForeignKey(Medicine, on_delete=models.CASCADE, related_name='batches')
+    supplier = models.ForeignKey(Supplier, null=True, blank=True, on_delete=models.SET_NULL, related_name='batches')
+    batch_number = models.CharField(max_length=100)
+    barcode = models.CharField(max_length=100, blank=True)
+    manufacture_date = models.DateField(null=True, blank=True)
+    expiry_date = models.DateField()
+    received_date = models.DateField(auto_now_add=True)
+    quantity_received = models.PositiveIntegerField()
+    quantity_on_hand = models.PositiveIntegerField()
+    unit_cost = models.DecimalField(max_digits=10, decimal_places=2)
+    selling_price = models.DecimalField(max_digits=10, decimal_places=2)
+    location = models.CharField(max_length=50, blank=True)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='active')
+    expiry_alert_sent = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['expiry_date', 'created_at']  # FEFO default
+
+    @property
+    def days_to_expiry(self):
+        return (self.expiry_date - timezone.now().date()).days
+
+    @property
+    def is_expired(self):
+        return self.expiry_date < timezone.now().date()
+
+    def __str__(self):
+        return f"{self.medicine.name} · {self.batch_number} (qty={self.quantity_on_hand})"
+
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'medicine_id': self.medicine.id,
+            'medicine_name': self.medicine.name,
+            'supplier': self.supplier.name if self.supplier else self.medicine.supplier,
+            'batch_number': self.batch_number,
+            'barcode': self.barcode,
+            'manufacture_date': self.manufacture_date.strftime('%Y-%m-%d') if self.manufacture_date else None,
+            'expiry_date': self.expiry_date.strftime('%Y-%m-%d'),
+            'received_date': self.received_date.strftime('%Y-%m-%d'),
+            'quantity_received': self.quantity_received,
+            'quantity_on_hand': self.quantity_on_hand,
+            'unit_cost': float(self.unit_cost),
+            'selling_price': float(self.selling_price),
+            'location': self.location,
+            'status': self.status,
+            'days_to_expiry': self.days_to_expiry,
+            'is_expired': self.is_expired,
+            'created_at': self.created_at.isoformat(),
+        }
+
+
+class ReorderRule(models.Model):
+    """Per-medicine automatic reorder configuration."""
+    medicine = models.OneToOneField(Medicine, on_delete=models.CASCADE, related_name='reorder_rule')
+    preferred_supplier = models.ForeignKey(Supplier, null=True, blank=True, on_delete=models.SET_NULL, related_name='reorder_rules')
+    minimum_stock = models.PositiveIntegerField(default=20)
+    reorder_quantity = models.PositiveIntegerField(default=100)
+    auto_generate_po = models.BooleanField(default=False)
+    is_active = models.BooleanField(default=True)
+
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'medicine_id': self.medicine.id,
+            'medicine_name': self.medicine.name,
+            'preferred_supplier': self.preferred_supplier.name if self.preferred_supplier else None,
+            'minimum_stock': self.minimum_stock,
+            'reorder_quantity': self.reorder_quantity,
+            'auto_generate_po': self.auto_generate_po,
+            'is_active': self.is_active,
+        }
+
+
+class InventoryAlert(models.Model):
+    """
+    System-generated alert for expiry, low stock, out-of-stock, or reorder events.
+    Deduplication: one unresolved alert per (medicine, alert_type).
+    """
+    ALERT_TYPE_CHOICES = [
+        ('EXPIRY_NEAR', 'Expiry Near'),
+        ('EXPIRED', 'Expired'),
+        ('LOW_STOCK', 'Low Stock'),
+        ('OUT_OF_STOCK', 'Out of Stock'),
+        ('REORDER_TRIGGERED', 'Reorder Triggered'),
+    ]
+    SEVERITY_CHOICES = [
+        ('INFO', 'Info'),
+        ('WARNING', 'Warning'),
+        ('CRITICAL', 'Critical'),
+    ]
+
+    alert_type = models.CharField(max_length=30, choices=ALERT_TYPE_CHOICES)
+    severity = models.CharField(max_length=10, choices=SEVERITY_CHOICES, default='INFO')
+    medicine = models.ForeignKey(Medicine, null=True, blank=True, on_delete=models.CASCADE, related_name='inventory_alerts')
+    batch = models.ForeignKey(MedicineBatch, null=True, blank=True, on_delete=models.SET_NULL, related_name='alerts')
+    message = models.TextField()
+    threshold_value = models.IntegerField(null=True, blank=True)  # days or qty
+    is_read = models.BooleanField(default=False)
+    is_resolved = models.BooleanField(default=False)
+    resolved_by = models.ForeignKey(UserProfile, null=True, blank=True, on_delete=models.SET_NULL, related_name='resolved_alerts')
+    resolved_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'alert_type': self.alert_type,
+            'severity': self.severity,
+            'medicine_id': self.medicine.id if self.medicine else None,
+            'medicine_name': self.medicine.name if self.medicine else None,
+            'batch_id': self.batch.id if self.batch else None,
+            'batch_number': self.batch.batch_number if self.batch else None,
+            'message': self.message,
+            'threshold_value': self.threshold_value,
+            'is_read': self.is_read,
+            'is_resolved': self.is_resolved,
+            'resolved_by': self.resolved_by.title if self.resolved_by else None,
+            'resolved_at': self.resolved_at.isoformat() if self.resolved_at else None,
+            'created_at': self.created_at.isoformat(),
+            'created_at_formatted': self.created_at.strftime('%b %d, %Y, %I:%M %p'),
+        }
