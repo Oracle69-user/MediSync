@@ -8,6 +8,8 @@ from django.test import TestCase, Client
 from django.utils import timezone
 from django.db import connection
 from django.core.management import call_command
+from unittest.mock import patch
+from tempfile import TemporaryDirectory
 from django.core.files.uploadedfile import SimpleUploadedFile
 from rest_framework_simplejwt.tokens import RefreshToken
 
@@ -15,6 +17,7 @@ from .models import (
     UserProfile, Patient, Appointment, Consultation, Medicine,
     StockTransaction, Prescription, PrescriptionItem, PatientConsent,
     HospitalOrganization, MedicalReport,
+    PatientCondition, LabResult,
 )
 
 
@@ -128,106 +131,126 @@ class HospitalSystemTests(TestCase):
         self.client.post(f'/api/doctor/patients/{patient_id}/sessions/', {}, content_type='application/json', **self.auth(self.doc_token))
         self.assertEqual(len(self.client.get(f'/api/doctor/patients/{patient_id}/history/', **self.auth(self.doc_token)).json()['consultations']), 1)
 
-    def test_session_scoped_prescriptions_persist_and_are_shared_with_authorized_doctors(self):
-        pending = self.client.get(f'/api/doctor/patients/{self.patient.patient_id}/sessions/', **self.auth(self.doc_token))
-        self.assertEqual(pending.json()['status'], 'Pending')
-        self.assertEqual(self.client.get(f'/api/doctor/patients/{self.patient.patient_id}/history/', **self.auth(self.doc_token)).status_code, 409)
-        directory_row = self.client.get('/api/doctor/assigned-patients/', **self.auth(self.doc_token)).json()[0]
-        self.assertNotIn('condition', directory_row)
-        started = self.client.post(f'/api/doctor/patients/{self.patient.patient_id}/sessions/', {}, content_type='application/json', **self.auth(self.doc_token))
-        self.assertEqual(started.status_code, 201)
-        session_id = started.json()['id']
-        before = self.client.get(f'/api/doctor/patients/{self.patient.patient_id}/sessions/{session_id}/records/', **self.auth(self.doc_token))
-        self.assertEqual(before.status_code, 200)
-        created = self.client.post('/api/doctor/prescriptions/', {
-            'patient_id': self.patient.patient_id, 'session_id': session_id,
-            'notes': 'Take with food',
-            'items': [{'medicine_id': self.med_amox.id, 'dosage': '500 mg', 'frequency': 'Twice daily', 'duration': '7 days', 'quantity': 14}],
-        }, content_type='application/json', **self.auth(self.doc_token))
-        self.assertEqual(created.status_code, 201)
-        rx_id = created.json()['id']
-        updated = self.client.post('/api/doctor/prescriptions/', {
-            'patient_id': self.patient.patient_id, 'session_id': session_id, 'prescription_id': rx_id,
-            'notes': 'Updated directions',
-            'items': [{'medicine_id': self.med_amox.id, 'dosage': '250 mg', 'frequency': 'Once daily', 'duration': '5 days', 'quantity': 5}],
-        }, content_type='application/json', **self.auth(self.doc_token))
-        self.assertEqual(updated.status_code, 200)
-        self.assertEqual(updated.json()['items'][0]['dosage'], '250 mg')
+    def test_receptionist_responses_and_updates_exclude_clinical_fields(self):
+        self.patient.phone = '9749402295'
+        self.patient.allergies = 'Sensitive allergy detail'
+        self.patient.condition = 'Sensitive diagnosis'
+        self.patient.save()
+        appointment = Appointment.objects.create(
+            patient=self.patient, doctor=self.doc, date=timezone.localdate(), time='09:00 AM',
+            notes='Sensitive clinical appointment note',
+        )
+        listed = self.client.get('/api/patients/?q=9749402295', **self.auth(self.rec_token))
+        detail = self.client.get(f'/api/patients/{self.patient.patient_id}/', **self.auth(self.rec_token))
+        appointments = self.client.get('/api/appointments/', **self.auth(self.rec_token))
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual(listed.json()[0]['id'], self.patient.patient_id)
+        self.assertNotIn('allergies', listed.json()[0])
+        self.assertNotIn('allergies', detail.json())
+        self.assertNotIn('Sensitive diagnosis', str(listed.json()))
+        self.assertNotIn('Sensitive clinical appointment note', str(appointments.json()))
+        self.assertNotIn('notes', next(row for row in appointments.json() if row['id'] == appointment.id))
+        changed = self.client.patch(
+            f'/api/patients/{self.patient.patient_id}/', {'condition': 'Reception edit'},
+            content_type='application/json', **self.auth(self.rec_token),
+        )
+        self.assertEqual(changed.status_code, 200)
+        self.patient.refresh_from_db()
+        self.assertEqual(self.patient.condition, 'Sensitive diagnosis')
 
-        other_user = User.objects.create_user('dr.shared', password='doctor-password-2')
-        other_doctor = UserProfile.objects.create(user=other_user, role='doctor', title='Dr. Shared')
+    @patch('clinical.rag._post_json', return_value={'message': {'content': '{}'}})
+    def test_structured_summary_and_prescription_survive_completed_session(self, _ollama):
+        PatientCondition.objects.create(patient=self.patient, name='Hypertension', status='Active')
+        LabResult.objects.create(
+            patient=self.patient, analyte='HbA1c', value='7.1', unit='%',
+            reference_range='<5.7', flag='High', measured_at=timezone.now(),
+        )
+        summary_response = self.client.post(
+            '/api/records/summary/', {'patient_id': self.patient.patient_id},
+            content_type='application/json', **self.auth(self.doc_token),
+        )
+        self.assertEqual(summary_response.status_code, 200)
+        summary = summary_response.json()['summary']
+        self.assertTrue(summary['requires_doctor_review'])
+        self.assertTrue(any('HbA1c' in row['text'] for row in summary['important_lab_findings']))
+        self.assertTrue(summary['important_lab_findings'][0]['source_references'])
+
+        appointment = Appointment.objects.create(
+            patient=self.patient, doctor=self.doc, date=timezone.localdate(), time='09:00 AM', status='In Progress',
+            started_at=timezone.now(),
+        )
+        saved = self.client.post('/api/doctor/consultations/', {
+            'patient_id': self.patient.patient_id, 'appointment_id': appointment.id,
+            'diagnosis': 'Follow-up', 'prescriptions': [{'medicine_id': self.med_amox.id, 'duration': '7 days'}],
+        }, content_type='application/json', **self.auth(self.doc_token))
+        self.assertEqual(saved.status_code, 201)
+        item = PrescriptionItem.objects.get(prescription__patient=self.patient)
+        self.assertEqual(item.lifecycle_status, 'Active')
+        self.assertTrue(item.is_current if hasattr(item, 'is_current') else item.start_date <= timezone.localdate())
+        self.assertEqual(item.prescription.consultation_id, saved.json()['id'])
+        self.assertEqual(saved.json()['appointment']['status'], 'Completed')
+        self.assertEqual(PrescriptionItem.objects.get(pk=item.pk).prescription.consultation_id, saved.json()['id'])
+        other_user = User.objects.create_user('dr.followup', password='doctor-password-2')
+        other = UserProfile.objects.create(user=other_user, role='doctor', title='Dr. Follow-up')
+        self.hospital.doctors.add(other)
+        self.patient.consents.create(granted_to=other, purpose='Follow-up consultation')
         other_token = str(RefreshToken.for_user(other_user).access_token)
-        PatientConsent.objects.create(patient=self.patient, granted_to=other_doctor, purpose='Shared care')
-        other_session = self.client.post(f'/api/doctor/patients/{self.patient.patient_id}/sessions/', {}, content_type='application/json', **self.auth(other_token))
-        self.assertEqual(other_session.status_code, 201)
-        shared = self.client.get(f"/api/doctor/patients/{self.patient.patient_id}/sessions/{other_session.json()['id']}/records/", **self.auth(other_token))
-        self.assertEqual(shared.status_code, 200)
-        self.assertEqual(shared.json()['prescriptions'][0]['items'][0]['dosage'], '250 mg')
-
-        ended = self.client.post(f'/api/doctor/sessions/{session_id}/end/', {}, content_type='application/json', **self.auth(self.doc_token))
-        self.assertEqual(ended.status_code, 200)
-        self.assertEqual(self.client.get(f'/api/doctor/patients/{self.patient.patient_id}/sessions/', **self.auth(self.doc_token)).json()['status'], 'Ended')
-        denied_records = self.client.get(f'/api/doctor/patients/{self.patient.patient_id}/sessions/{session_id}/records/', **self.auth(self.doc_token))
-        self.assertEqual(denied_records.status_code, 409)
-        self.assertEqual(self.client.get(f'/api/doctor/patients/{self.patient.patient_id}/history/', **self.auth(self.doc_token)).status_code, 409)
-        denied_write = self.client.post('/api/doctor/prescriptions/', {
-            'patient_id': self.patient.patient_id, 'session_id': session_id,
-            'items': [{'medicine_id': self.med_amox.id, 'dosage': '100 mg', 'frequency': 'Daily', 'duration': '1 day', 'quantity': 1}],
-        }, content_type='application/json', **self.auth(self.doc_token))
-        self.assertEqual(denied_write.status_code, 409)
-
-    def test_typed_prescription_medicine_is_saved_and_shared_with_authorized_doctor(self):
-        started = self.client.post(
-            f'/api/doctor/patients/{self.patient.patient_id}/sessions/',
-            {}, content_type='application/json', **self.auth(self.doc_token),
+        next_history = self.client.get(
+            f'/api/doctor/patients/{self.patient.patient_id}/history/', **self.auth(other_token)
         )
-        self.assertEqual(started.status_code, 201)
-        response = self.client.post('/api/doctor/prescriptions/', {
-            'patient_id': self.patient.patient_id,
-            'session_id': started.json()['id'],
-            'items': [{
-                'medicine_id': 'Physician Typed Medicine', 'dosage': '10 mg',
-                'frequency': 'Once daily', 'duration': '5 days', 'quantity': 5,
-            }],
-        }, content_type='application/json', **self.auth(self.doc_token))
-        self.assertEqual(response.status_code, 201)
-        medicine = Medicine.objects.get(name='Physician Typed Medicine')
-        self.assertEqual(medicine.stock, 0)
-        self.assertEqual(response.json()['items'][0]['medicine_name'], medicine.name)
+        self.assertEqual(next_history.status_code, 200)
+        self.assertTrue(any(row['name'] == 'Amoxicillin' for row in next_history.json()['active_medications']))
 
-        consultation = self.client.post('/api/doctor/consultations/', {
-            'patient_id': self.patient.patient_id,
-            'session_id': started.json()['id'],
-            'diagnosis': 'Routine review',
-            'prescriptions': [{
-                'medicine_id': 'Consultation Typed Medicine', 'dosage': '5 mg',
-                'frequency': 'Once daily', 'duration': '3 days', 'quantity': 3,
-            }],
-        }, content_type='application/json', **self.auth(self.doc_token))
-        self.assertEqual(consultation.status_code, 201)
-        self.assertEqual(consultation.json()['prescription']['items'][0]['medicine_name'], 'Consultation Typed Medicine')
+    @patch('clinical.views._index_legacy_consultations')
+    @patch('clinical.rag._post_json', return_value={'message': {'content': '{}'}})
+    def test_sugam_seed_reception_search_and_synthetic_marker(self, _ollama, _index):
+        call_command('seed_sugam_demo', apply=True, verbosity=0)
+        patient = Patient.objects.get(patient_id='PT-SUGAM-001')
+        self.assertTrue(patient.is_synthetic)
+        self.assertEqual(Patient.objects.filter(is_synthetic=True).count(), 1)
+        receptionist_search = self.client.get('/api/patients/?q=9749402295', **self.auth(self.rec_token))
+        self.assertEqual(receptionist_search.status_code, 200)
+        self.assertEqual(receptionist_search.json()[0]['id'], 'PT-SUGAM-001')
+        self.assertNotIn('condition', receptionist_search.json()[0])
+        assignment = self.client.post(
+            f'/api/patients/{patient.patient_id}/assign-doctor/', {'doctor_id': self.doc.id},
+            content_type='application/json', **self.auth(self.rec_token),
+        )
+        self.assertEqual(assignment.status_code, 200)
+        history = self.client.get(
+            f'/api/doctor/patients/{patient.patient_id}/history/', **self.auth(self.doc_token)
+        )
+        self.assertEqual(history.status_code, 200)
+        self.assertEqual(len(history.json()['active_medications']), 4)
+        summary_response = self.client.post(
+            '/api/records/summary/', {'patient_id': patient.patient_id},
+            content_type='application/json', **self.auth(self.doc_token),
+        )
+        self.assertEqual(summary_response.status_code, 200)
+        self.assertEqual(len(summary_response.json()['summary']['active_conditions']), 4)
+        self.assertTrue(summary_response.json()['summary']['is_synthetic'])
 
-        other_user = User.objects.create_user('dr.typed.shared', password='doctor-password-3')
-        other_doctor = UserProfile.objects.create(user=other_user, role='doctor', title='Dr. Typed Shared')
-        other_token = str(RefreshToken.for_user(other_user).access_token)
-        PatientConsent.objects.create(patient=self.patient, granted_to=other_doctor, purpose='Shared typed medication')
-        other_session = self.client.post(
-            f'/api/doctor/patients/{self.patient.patient_id}/sessions/',
-            {}, content_type='application/json', **self.auth(other_token),
-        )
-        self.assertEqual(other_session.status_code, 201)
-        records = self.client.get(
-            f"/api/doctor/patients/{self.patient.patient_id}/sessions/{other_session.json()['id']}/records/",
-            **self.auth(other_token),
-        )
-        self.assertEqual(records.status_code, 200)
-        shared_medicine_names = [
-            item['medicine_name']
-            for prescription in records.json()['prescriptions']
-            for item in prescription['items']
-        ]
-        self.assertIn(medicine.name, shared_medicine_names)
-        self.assertIn('Consultation Typed Medicine', shared_medicine_names)
+    @patch('clinical.views.embed_texts', return_value=[[0.1, 0.2, 0.3]])
+    def test_uploaded_report_is_encrypted_and_doctor_authorized(self, _embed):
+        content = b'Clinical Note: Follow-up report for authorized doctor review.'
+        with TemporaryDirectory() as private_dir, patch.dict('os.environ', {'MEDISYNC_PRIVATE_DOCUMENTS_DIR': private_dir}):
+            uploaded = SimpleUploadedFile('follow-up.txt', content, content_type='text/plain')
+            ingested = self.client.post('/api/records/ingest/', {
+                'patient_id': self.patient.patient_id, 'record_date': timezone.localdate().isoformat(),
+                'document_type': 'Clinical note', 'file': uploaded,
+            }, **self.auth(self.doc_token))
+            self.assertEqual(ingested.status_code, 201, ingested.content)
+            report = MedicalReport.objects.get(id=ingested.json()['report_id'])
+            stored = open(f'{private_dir}/{report.storage_key}', 'rb').read()
+            self.assertNotIn(content, stored)
+            downloaded = self.client.get(f'/api/doctor/reports/{report.id}/document/', **self.auth(self.doc_token))
+            self.assertEqual(downloaded.status_code, 200)
+            self.assertEqual(downloaded.content, content)
+            other_user = User.objects.create_user('dr.noaccess', password='doctor-password-2')
+            UserProfile.objects.create(user=other_user, role='doctor', title='Dr. No Access')
+            other_token = str(RefreshToken.for_user(other_user).access_token)
+            denied = self.client.get(f'/api/doctor/reports/{report.id}/document/', **self.auth(other_token))
+            self.assertEqual(denied.status_code, 403)
 
     def test_consultation_history_and_encryption_at_rest(self):
         session = self.client.post(f'/api/doctor/patients/{self.patient.patient_id}/sessions/', {}, content_type='application/json', **self.auth(self.doc_token))

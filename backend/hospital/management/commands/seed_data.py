@@ -7,11 +7,18 @@ import os
 
 from hospital.models import (
     UserProfile, Patient, DoctorAssignment, Appointment,
-    Consultation, Medicine, StockTransaction, Prescription, PrescriptionItem
+    Consultation, Medicine, StockTransaction, Prescription, PrescriptionItem,
+    Supplier, MedicineBatch, ReorderRule, InventoryAlert,
 )
 
 class Command(BaseCommand):
     help = 'Seeds initial realistic healthcare management system database records'
+
+    def add_arguments(self, parser):
+        parser.add_argument(
+            '--legacy-demo-patients', action='store_true',
+            help='Also create the older six-patient synthetic fixture set. Omit for the single-patient demo workflow.',
+        )
 
     def handle(self, *args, **options):
         seed_password = os.environ.get('MEDISYNC_SEED_PASSWORD')
@@ -228,7 +235,15 @@ class Command(BaseCommand):
                     notes='Opening warehouse balance'
                 )
 
-        # 3. Seed Patients
+        # By default, seed only staff and the pharmacy catalog. The older
+        # multi-patient fixture set remains opt-in for backward compatibility.
+        if not options.get('legacy_demo_patients'):
+            self._seed_suppliers_batches_alerts(medicines, sam, today)
+            self.stdout.write(self.style.SUCCESS('Catalog and staff seeded; no legacy synthetic patients were created.'))
+            self.stdout.write('Run seed_sugam_demo --apply to create the single Sugam synthetic patient.')
+            return
+
+        # 3. Legacy synthetic patients (explicit opt-in only).
         patients_data = [
             {
                 'patient_id': 'PT-2081',
@@ -330,6 +345,7 @@ class Command(BaseCommand):
 
         patients = {}
         for p in patients_data:
+            p['is_synthetic'] = True
             doc = p.pop('doctor')
             patient, created = Patient.objects.update_or_create(
                 patient_id=p['patient_id'],
@@ -540,3 +556,90 @@ class Command(BaseCommand):
             )
 
         self.stdout.write(self.style.SUCCESS("Healthcare database seeded successfully!"))
+        self._seed_suppliers_batches_alerts(medicines, sam, today)
+
+    def _seed_suppliers_batches_alerts(self, medicines, sam, today):
+        """Seed Supplier, MedicineBatch, ReorderRule, and InventoryAlert records."""
+        # Suppliers
+        suppliers_data = [
+            {'name': 'Pfizer Healthcare', 'contact_person': 'John Carter', 'email': 'orders@pfizer-pharma.com', 'phone': '+1-800-555-0101', 'lead_time_days': 5},
+            {'name': 'Merck Pharmaceuticals', 'contact_person': 'Sarah Lin', 'email': 'supply@merck.com', 'phone': '+1-800-555-0202', 'lead_time_days': 7},
+            {'name': 'Novartis Health', 'contact_person': 'Ahmed Patel', 'email': 'orders@novartis.com', 'phone': '+1-800-555-0303', 'lead_time_days': 10},
+            {'name': 'Bayer Healthcare', 'contact_person': 'Maya Schmidt', 'email': 'supply@bayer.com', 'phone': '+1-800-555-0404', 'lead_time_days': 6},
+            {'name': 'Teva Pharmaceuticals', 'contact_person': 'David Kim', 'email': 'orders@teva.com', 'phone': '+1-800-555-0505', 'lead_time_days': 8},
+        ]
+        supplier_objs = {}
+        for s in suppliers_data:
+            obj, _ = Supplier.objects.update_or_create(name=s['name'], defaults=s)
+            supplier_objs[s['name']] = obj
+
+        # MedicineBatch — link to seeded medicines
+        batch_map = [
+            ('Amoxicillin', 'Pfizer Healthcare', 'B-AMX92-A', today + timedelta(days=480), 200, Decimal('9.00'), Decimal('12.50'), 'SHELF-A1'),
+            ('Amoxicillin', 'Pfizer Healthcare', 'B-AMX92-B', today + timedelta(days=240), 40, Decimal('9.00'), Decimal('12.50'), 'SHELF-A1'),
+            ('Metformin', 'Merck Pharmaceuticals', 'B-MTF14', today + timedelta(days=620), 184, Decimal('5.80'), Decimal('8.25'), 'SHELF-B2'),
+            ('Lisinopril', 'Novartis Health', 'B-LSN48', today + timedelta(days=360), 32, Decimal('10.00'), Decimal('14.00'), 'SHELF-C3'),
+            ('Cetirizine', 'Bayer Healthcare', 'B-CTZ05', today + timedelta(days=510), 156, Decimal('4.50'), Decimal('6.75'), 'SHELF-D4'),
+            ('Atorvastatin', 'Pfizer Healthcare', 'B-ATV89', today + timedelta(days=400), 18, Decimal('14.00'), Decimal('19.50'), 'SHELF-C4'),
+            ('Azithromycin', 'Teva Pharmaceuticals', 'B-AZM77', today + timedelta(days=18), 45, Decimal('16.00'), Decimal('22.00'), 'SHELF-A3'),
+        ]
+        for name, sup_name, bnum, exp, qty, cost, sell, loc in batch_map:
+            med = medicines.get(name)
+            sup = supplier_objs.get(sup_name)
+            if med:
+                MedicineBatch.objects.update_or_create(
+                    medicine=med, batch_number=bnum,
+                    defaults={
+                        'supplier': sup, 'expiry_date': exp,
+                        'quantity_received': qty, 'quantity_on_hand': qty,
+                        'unit_cost': cost, 'selling_price': sell,
+                        'location': loc, 'status': 'active',
+                    }
+                )
+
+        # Mark expired Ibuprofen batch
+        ibu = medicines.get('Ibuprofen')
+        if ibu:
+            MedicineBatch.objects.update_or_create(
+                medicine=ibu, batch_number='B-IBP01-EXP',
+                defaults={
+                    'expiry_date': today - timedelta(days=15),
+                    'quantity_received': 85, 'quantity_on_hand': 85,
+                    'unit_cost': Decimal('3.50'), 'selling_price': Decimal('5.50'),
+                    'location': 'SHELF-E1', 'status': 'expired',
+                }
+            )
+
+        # ReorderRules
+        reorder_data = [
+            ('Amoxicillin', supplier_objs['Pfizer Healthcare'], 40, 300),
+            ('Metformin', supplier_objs['Merck Pharmaceuticals'], 40, 200),
+            ('Lisinopril', supplier_objs['Novartis Health'], 40, 150),
+            ('Cetirizine', supplier_objs['Bayer Healthcare'], 40, 200),
+            ('Atorvastatin', supplier_objs['Pfizer Healthcare'], 40, 100),
+            ('Ciprofloxacin', supplier_objs['Pfizer Healthcare'], 30, 150),
+            ('Azithromycin', supplier_objs['Teva Pharmaceuticals'], 30, 100),
+        ]
+        for name, sup, min_stock, reorder_qty in reorder_data:
+            med = medicines.get(name)
+            if med:
+                ReorderRule.objects.update_or_create(
+                    medicine=med,
+                    defaults={'preferred_supplier': sup, 'minimum_stock': min_stock, 'reorder_quantity': reorder_qty}
+                )
+
+        # Seed sample InventoryAlerts
+        low_stock_meds = [
+            ('Lisinopril', 'LOW_STOCK', 'WARNING', f'Lisinopril low: 32 units (min: 40). Reorder soon.', 32),
+            ('Atorvastatin', 'LOW_STOCK', 'WARNING', f'Atorvastatin critically low: 18 units (min: 40).', 18),
+            ('Ciprofloxacin', 'OUT_OF_STOCK', 'CRITICAL', f'Ciprofloxacin is OUT OF STOCK. Order 150 units immediately.', 0),
+            ('Azithromycin', 'EXPIRY_NEAR', 'CRITICAL', f'Azithromycin expires in 18 days. 45 units at risk.', 18),
+            ('Ibuprofen', 'EXPIRED', 'CRITICAL', f'Ibuprofen batch B-IBP01 EXPIRED 15 days ago. 85 units need removal.', -15),
+        ]
+        for name, atype, sev, msg, thresh in low_stock_meds:
+            med = medicines.get(name)
+            if med:
+                InventoryAlert.objects.get_or_create(
+                    alert_type=atype, medicine=med, is_resolved=False,
+                    defaults={'severity': sev, 'message': msg, 'threshold_value': thresh}
+                )

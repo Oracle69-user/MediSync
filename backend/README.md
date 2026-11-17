@@ -32,9 +32,9 @@ python manage.py migrate
 python manage.py createsuperuser
 ```
 
-After migrations, run `python manage.py seed_demo_accounts` to create local accounts: doctor `saroj.thapa` / `test123`, receptionist `receptionist.alex` / `test123`, IMS/pharmacy `pharma.sam` / `test123`, and hospital `suju` / `test123`. Passwords are saved through Django's password hasher. The command is idempotent and creates accounts only; it does not populate patient or inventory records.
+After migrations, run `python manage.py seed_demo_accounts` to create the hackathon accounts: doctor `saroj.thapa` / `test123`, hospital `suju` / `test123`, and receptionist `receptionist.alex` / `test123`. Passwords are saved through Django's password hasher. The command is idempotent and does not create patient records.
 
-`python manage.py seed_data` is an optional sample-data generator for isolated development only. The demo accounts are for local presentations; do not use their fixed passwords in a deployed environment.
+To seed the pharmacy catalog and demo staff, set a unique `MEDISYNC_SEED_PASSWORD` (at least 12 characters) and run `python manage.py seed_data`, then run `python manage.py seed_demo_accounts`. To preview removal of verified synthetic fixture patients and create only Sugam, run `python manage.py seed_sugam_demo`; the command is dry-run by default. After reviewing the counts, use `python manage.py seed_sugam_demo --apply` to apply the synthetic cleanup and seed the fictional Sugam history. The previous six-patient synthetic fixture set is available only with the explicit `--legacy-demo-patients` option on `seed_data`. The demo accounts are for local hackathon presentations only; do not use their fixed passwords in a deployed environment.
 
 Run the backend with `python manage.py runserver 127.0.0.1:8000`. The React app uses `http://127.0.0.1:8000/api` by default; set `REACT_APP_API_URL` in `frontend/.env.local` to override it.
 
@@ -62,3 +62,30 @@ python manage.py check
 python manage.py makemigrations --check --dry-run
 python manage.py test hospital
 ```
+# Patient record RAG
+
+Doctor-only endpoints are available at `POST /api/records/ingest/`, `POST /api/query/patient-rag/`, and `POST /api/records/summary/`. They require JWT authentication and verify the doctor has an active assignment, qualifying appointment, or unrevoked consent for the requested patient. Audit events are written for ingestion, query, and summary. Clinical chunk text and dense vectors use the existing `EncryptedTextField`; the patient foreign key and denormalized patient identifier are both applied as retrieval filters.
+
+Ingestion accepts text/Markdown/CSV, EMR JSON, or PDF (requires `pypdf`, included in requirements). Multipart fields are `patient_id`, `record_date` (`YYYY-MM-DD`), `document_type`, optional `source_ref`, and `file`; JSON requests may provide `text` instead of `file`. Existing consultations are indexed lazily on first authorized query. Clinical sections are preserved when splitting chunks. Files are limited to 12 MB and extracted text to 200,000 characters.
+
+Embeddings and generation use configurable local Ollama by default. Set `MEDISYNC_RAG_EMBEDDING_PROVIDER=ollama`, `MEDISYNC_RAG_EMBEDDING_MODEL`, `MEDISYNC_RAG_LLM_PROVIDER=ollama`, `MEDISYNC_RAG_LLM_MODEL`, and `MEDISYNC_OLLAMA_URL`. For OpenAI-compatible services use provider `openai`, `OPENAI_API_KEY`, optional `MEDISYNC_OPENAI_BASE_URL`, and the corresponding model variables. Do not send PHI to a third-party endpoint without the organization’s approval and applicable data-processing safeguards. No external AI call is made unless an authenticated doctor invokes these endpoints.
+
+Uploaded report originals are Fernet-encrypted under `backend/private_medical_records` by default (override with `MEDISYNC_PRIVATE_DOCUMENTS_DIR`), with mode-restricted files and doctor-authorized downloads. Back up this directory together with the database and encryption key. The current PDF parser extracts embedded text; scanned-image OCR is not configured and must be added before scanned PDFs can be ingested.
+
+Retrieval combines patient-filtered cosine similarity and BM25-style exact-term scoring, followed by lexical relevance ordering. Generation receives only the selected sources, must cite source IDs, and is rejected to a safe review message if citations or dosage quantities fail validation. This is a clinician-support summary, not an autonomous diagnosis or treatment recommendation.
+
+`POST /api/records/summary/` accepts `{"patient_id":"..."}` and returns a `summary` plus cited `sources`. It lazily indexes legacy consultation paragraphs, retrieves the most relevant recent chunks for a general patient-history summary, and uses the configured local Ollama model by default. Example:
+
+```sh
+curl -X POST http://127.0.0.1:8000/api/records/summary/ \
+  -H "Authorization: Bearer <access-token>" -H "Content-Type: application/json" \
+  -d '{"patient_id":"<patient-id>"}'
+```
+
+GovReport can be used to fine-tune or evaluate general long-document summarization, but it contains government reports rather than clinical records. The Hugging Face dataset card currently lists its license as TBD, so check the source terms before using it for training or distributing resulting weights. This application endpoint uses the configured Ollama model and patient database records; it does not require GovReport to run.
+
+## PubMed summarizer fine-tuning
+
+The optional GPU training script is `backend/training/finetune_pubmed.py`. It fine-tunes Qwen3.5-4B with LoRA on streamed `article` → `abstract` examples from the `document` configuration, evaluates on the validation split, and exports both the adapter and a Q4_K_M GGUF. The default is a 3,000-example, 1,000-step starter run with a 2,048-token context. Increase `--train-samples`, `--max-steps`, or `--max-seq-length` for larger experiments.
+
+Qwen3.5-4B is chosen for the 12 GiB RTX 3060: current Unsloth guidance estimates around 10 GiB for BF16 LoRA on 4B, versus around 22 GiB for 9B. This trains a scientific-paper summarizer, not a medical-record model; keep the database RAG retrieval, source citations, and clinician review in place. Training dependencies live in an isolated `backend/training/.venv` and are not part of the Django runtime. Check the dataset’s source rights before distributing weights trained on it.

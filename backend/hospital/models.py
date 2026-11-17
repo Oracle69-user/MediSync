@@ -60,6 +60,7 @@ class Patient(models.Model):
     blood_group = models.CharField(max_length=10, blank=True)
     emergency_contact = EncryptedTextField(blank=True)
     allergies = EncryptedTextField(blank=True)
+    is_synthetic = models.BooleanField(default=False, db_index=True)
     assigned_doctor = models.ForeignKey(
         UserProfile,
         null=True,
@@ -107,6 +108,7 @@ class Patient(models.Model):
             'lastVisit': last_visit_str,
             'assigned_doctor': self.assigned_doctor.to_dict() if self.assigned_doctor else None,
             'assigned_at': self.assigned_at.isoformat() if self.assigned_at else None,
+            'is_synthetic': self.is_synthetic,
             'created_at': self.created_at.isoformat() if self.created_at else None,
         }
 
@@ -122,6 +124,7 @@ class DoctorAssignment(models.Model):
     def to_dict(self):
         return {
             'id': self.id,
+            'is_synthetic': self.patient.is_synthetic,
             'patient_id': self.patient.patient_id,
             'patient_name': self.patient.name,
             'doctor': self.doctor.to_dict(),
@@ -152,6 +155,7 @@ class Appointment(models.Model):
     status = models.CharField(max_length=30, choices=STATUS_CHOICES, default='Scheduled')
     priority = models.CharField(max_length=10, choices=PRIORITY_CHOICES, default='Normal')
     notes = models.TextField(blank=True)
+    started_at = models.DateTimeField(null=True, blank=True)
     completed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -163,6 +167,7 @@ class Appointment(models.Model):
     def to_dict(self):
         return {
             'id': self.id,
+            'is_synthetic': self.patient.is_synthetic,
             'appointment_id': self.appointment_code,
             'patient': self.patient.name,
             'patient_id': self.patient.patient_id,
@@ -178,6 +183,7 @@ class Appointment(models.Model):
             'status': self.status,
             'priority': self.priority,
             'notes': self.notes,
+            'started_at': self.started_at.isoformat() if self.started_at else None,
             'completed_at': self.completed_at.isoformat() if self.completed_at else None,
             'created_at': self.created_at.isoformat(),
         }
@@ -220,6 +226,7 @@ class Consultation(models.Model):
     def to_dict(self):
         return {
             'id': self.id,
+            'is_synthetic': self.patient.is_synthetic,
             'patient_id': self.patient.patient_id,
             'patient_name': self.patient.name,
             'doctor': self.doctor.title,
@@ -358,6 +365,7 @@ class Prescription(models.Model):
     def to_dict(self):
         return {
             'id': self.id,
+            'is_synthetic': self.patient.is_synthetic,
             'prescription_number': self.prescription_number,
             'patient_id': self.patient.patient_id,
             'patient_name': self.patient.name,
@@ -378,6 +386,13 @@ class Prescription(models.Model):
 
 
 class PrescriptionItem(models.Model):
+    LIFECYCLE_CHOICES = [
+        ('Active', 'Active'),
+        ('Discontinued', 'Discontinued'),
+        ('Expired', 'Expired'),
+        ('Historical', 'Historical'),
+    ]
+
     prescription = models.ForeignKey(Prescription, on_delete=models.CASCADE, related_name='items')
     medicine = models.ForeignKey(Medicine, on_delete=models.PROTECT, related_name='prescription_items')
     dosage = models.CharField(max_length=100) # e.g. "500mg"
@@ -386,6 +401,9 @@ class PrescriptionItem(models.Model):
     quantity_prescribed = models.PositiveIntegerField(default=1)
     quantity_dispensed = models.PositiveIntegerField(default=0)
     instructions = models.TextField(blank=True)
+    lifecycle_status = models.CharField(max_length=20, choices=LIFECYCLE_CHOICES, default='Historical')
+    start_date = models.DateField(null=True, blank=True)
+    end_date = models.DateField(null=True, blank=True)
 
     class Meta:
         constraints = [
@@ -394,14 +412,23 @@ class PrescriptionItem(models.Model):
         ]
 
     def to_dict(self):
+        from django.utils import timezone
+        lifecycle = self.lifecycle_status
+        if lifecycle == 'Active' and self.end_date and self.end_date < timezone.localdate():
+            lifecycle = 'Expired'
         return {
             'id': self.id,
+            'is_synthetic': self.prescription.patient.is_synthetic,
             'medicine_id': self.medicine.id,
             'medicine_name': self.medicine.name,
             'medicine_category': self.medicine.category,
             'dosage': self.dosage,
             'frequency': self.frequency,
             'duration': self.duration,
+            'lifecycle_status': lifecycle,
+            'start_date': self.start_date.isoformat() if self.start_date else None,
+            'end_date': self.end_date.isoformat() if self.end_date else None,
+            'is_current': lifecycle == 'Active' and (self.start_date is None or self.start_date <= timezone.localdate()),
             'quantity_prescribed': self.quantity_prescribed,
             'quantity_dispensed': self.quantity_dispensed,
             'instructions': self.instructions,
@@ -462,6 +489,66 @@ class MedicalReport(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
 
+class PatientCondition(models.Model):
+    STATUS_CHOICES = [('Active', 'Active'), ('Resolved', 'Resolved'), ('Historical', 'Historical')]
+
+    patient = models.ForeignKey(Patient, on_delete=models.CASCADE, related_name='documented_conditions')
+    name = EncryptedTextField()
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='Active')
+    recorded_at = models.DateTimeField(default=timezone.now, db_index=True)
+    notes = EncryptedTextField(blank=True)
+    source_ref = models.CharField(max_length=100, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class PatientAllergy(models.Model):
+    STATUS_CHOICES = [('Active', 'Active'), ('Resolved', 'Resolved'), ('Unknown', 'Unknown')]
+    SEVERITY_CHOICES = [('Unknown', 'Unknown'), ('Mild', 'Mild'), ('Moderate', 'Moderate'), ('Severe', 'Severe')]
+
+    patient = models.ForeignKey(Patient, on_delete=models.CASCADE, related_name='documented_allergies')
+    substance = EncryptedTextField()
+    reaction = EncryptedTextField(blank=True)
+    severity = models.CharField(max_length=20, choices=SEVERITY_CHOICES, default='Unknown')
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='Active')
+    recorded_at = models.DateTimeField(default=timezone.now, db_index=True)
+    source_ref = models.CharField(max_length=100, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class LabResult(models.Model):
+    FLAG_CHOICES = [('Unknown', 'Unknown'), ('Normal', 'Normal'), ('High', 'High'), ('Low', 'Low'), ('Abnormal', 'Abnormal')]
+
+    patient = models.ForeignKey(Patient, on_delete=models.CASCADE, related_name='lab_results')
+    analyte = EncryptedTextField()
+    value = EncryptedTextField()
+    unit = EncryptedTextField(blank=True)
+    reference_range = EncryptedTextField(blank=True)
+    flag = models.CharField(max_length=20, choices=FLAG_CHOICES, default='Unknown')
+    measured_at = models.DateTimeField(db_index=True)
+    source_ref = models.CharField(max_length=100, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class PatientRecordChunk(models.Model):
+    """Encrypted, patient-partitioned RAG source chunk and optional dense vector."""
+    patient = models.ForeignKey(Patient, on_delete=models.CASCADE, related_name='rag_chunks')
+    content = EncryptedTextField()
+    embedding = EncryptedTextField(blank=True, default='')
+    patient_id_tag = models.CharField(max_length=20, db_index=True)
+    record_date = models.DateField(db_index=True)
+    document_type = models.CharField(max_length=80, db_index=True)
+    department = models.CharField(max_length=100, blank=True)
+    attending_physician = models.CharField(max_length=150, blank=True)
+    source_name = models.CharField(max_length=255, blank=True)
+    source_ref = models.CharField(max_length=100, blank=True)
+    chunk_index = models.PositiveIntegerField(default=0)
+    created_by = models.ForeignKey(UserProfile, on_delete=models.PROTECT, related_name='rag_chunks_created')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [models.Index(fields=['patient', 'record_date']), models.Index(fields=['patient', 'document_type'])]
+
+
 class AuditLog(models.Model):
     actor = models.ForeignKey(UserProfile, null=True, blank=True, on_delete=models.SET_NULL, related_name='audit_events')
     patient = models.ForeignKey(Patient, null=True, blank=True, on_delete=models.SET_NULL, related_name='audit_events')
@@ -493,10 +580,19 @@ class MedicinePurchaseItem(models.Model):
 
 class MedicineOrder(models.Model):
     STATUS_CHOICES = [('Pending', 'Pending'), ('Paid', 'Paid'), ('Fulfilled', 'Fulfilled'), ('Cancelled', 'Cancelled')]
-    patient = models.ForeignKey(Patient, on_delete=models.PROTECT, related_name='medicine_orders')
+    patient = models.ForeignKey(Patient, null=True, blank=True, on_delete=models.PROTECT, related_name='medicine_orders')
+    customer_name = models.CharField(max_length=150, blank=True)
     pharmacy = models.ForeignKey(Pharmacy, on_delete=models.PROTECT, related_name='orders')
     prescription = models.ForeignKey(Prescription, null=True, blank=True, on_delete=models.PROTECT, related_name='orders')
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='Pending')
+    bill_number = models.CharField(max_length=40, unique=True, null=True, blank=True)
+    subtotal = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    discount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    tax = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    total = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    payment_method = models.CharField(max_length=20, default='Cash')
+    due_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    cashier = models.ForeignKey(UserProfile, null=True, blank=True, on_delete=models.SET_NULL, related_name='cashier_orders')
     created_at = models.DateTimeField(auto_now_add=True)
 
 
@@ -505,22 +601,177 @@ class MedicineOrderItem(models.Model):
     medicine = models.ForeignKey(Medicine, on_delete=models.PROTECT, related_name='order_items')
     quantity = models.PositiveIntegerField()
     unit_price = models.DecimalField(max_digits=10, decimal_places=2)
+    purchase_price = models.DecimalField(max_digits=10, decimal_places=2, default=0)
 
 
-class PharmacySale(models.Model):
-    """Completed point-of-sale bill; prices are snapshotted per sale item."""
-    reference = models.CharField(max_length=40, unique=True)
-    payment_method = models.CharField(max_length=30, default='Cash')
-    customer_name = models.CharField(max_length=150, blank=True)
-    subtotal = models.DecimalField(max_digits=12, decimal_places=2, default=0)
-    discount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
-    total = models.DecimalField(max_digits=12, decimal_places=2, default=0)
-    created_by = models.ForeignKey(UserProfile, on_delete=models.PROTECT, related_name='pharmacy_sales')
+# ─────────────────────────────────────────────────────────────────────────────
+# Batch-level Inventory, FIFO Dispensing & Smart Alert models
+# ─────────────────────────────────────────────────────────────────────────────
+
+class Supplier(models.Model):
+    """External medicine supplier / distributor."""
+    name = models.CharField(max_length=200)
+    contact_person = models.CharField(max_length=150, blank=True)
+    email = models.EmailField(blank=True)
+    phone = models.CharField(max_length=30, blank=True)
+    address = models.TextField(blank=True)
+    license_number = models.CharField(max_length=80, unique=True, blank=True, null=True)
+    is_active = models.BooleanField(default=True)
+    lead_time_days = models.SmallIntegerField(default=7)
     created_at = models.DateTimeField(auto_now_add=True)
 
+    def __str__(self):
+        return self.name
 
-class PharmacySaleItem(models.Model):
-    sale = models.ForeignKey(PharmacySale, on_delete=models.CASCADE, related_name='items')
-    medicine = models.ForeignKey(Medicine, on_delete=models.PROTECT, related_name='sale_items')
-    quantity = models.PositiveIntegerField()
-    unit_price = models.DecimalField(max_digits=10, decimal_places=2)
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'name': self.name,
+            'contact_person': self.contact_person,
+            'email': self.email,
+            'phone': self.phone,
+            'address': self.address,
+            'lead_time_days': self.lead_time_days,
+            'is_active': self.is_active,
+        }
+
+
+class MedicineBatch(models.Model):
+    """
+    One physical batch of a medicine received from a supplier.
+    quantity_on_hand is decremented atomically on each dispense.
+    Sorted FEFO (earliest expiry first) by default.
+    """
+    STATUS_CHOICES = [
+        ('active', 'Active'),
+        ('quarantine', 'Quarantine'),
+        ('expired', 'Expired'),
+        ('depleted', 'Depleted'),
+    ]
+
+    medicine = models.ForeignKey(Medicine, on_delete=models.CASCADE, related_name='batches')
+    supplier = models.ForeignKey(Supplier, null=True, blank=True, on_delete=models.SET_NULL, related_name='batches')
+    batch_number = models.CharField(max_length=100)
+    barcode = models.CharField(max_length=100, blank=True)
+    manufacture_date = models.DateField(null=True, blank=True)
+    expiry_date = models.DateField()
+    received_date = models.DateField(auto_now_add=True)
+    quantity_received = models.PositiveIntegerField()
+    quantity_on_hand = models.PositiveIntegerField()
+    unit_cost = models.DecimalField(max_digits=10, decimal_places=2)
+    selling_price = models.DecimalField(max_digits=10, decimal_places=2)
+    location = models.CharField(max_length=50, blank=True)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='active')
+    expiry_alert_sent = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['expiry_date', 'created_at']  # FEFO default
+
+    @property
+    def days_to_expiry(self):
+        return (self.expiry_date - timezone.now().date()).days
+
+    @property
+    def is_expired(self):
+        return self.expiry_date < timezone.now().date()
+
+    def __str__(self):
+        return f"{self.medicine.name} · {self.batch_number} (qty={self.quantity_on_hand})"
+
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'medicine_id': self.medicine.id,
+            'medicine_name': self.medicine.name,
+            'supplier': self.supplier.name if self.supplier else self.medicine.supplier,
+            'batch_number': self.batch_number,
+            'barcode': self.barcode,
+            'manufacture_date': self.manufacture_date.strftime('%Y-%m-%d') if self.manufacture_date else None,
+            'expiry_date': self.expiry_date.strftime('%Y-%m-%d'),
+            'received_date': self.received_date.strftime('%Y-%m-%d'),
+            'quantity_received': self.quantity_received,
+            'quantity_on_hand': self.quantity_on_hand,
+            'unit_cost': float(self.unit_cost),
+            'selling_price': float(self.selling_price),
+            'location': self.location,
+            'status': self.status,
+            'days_to_expiry': self.days_to_expiry,
+            'is_expired': self.is_expired,
+            'created_at': self.created_at.isoformat(),
+        }
+
+
+class ReorderRule(models.Model):
+    """Per-medicine automatic reorder configuration."""
+    medicine = models.OneToOneField(Medicine, on_delete=models.CASCADE, related_name='reorder_rule')
+    preferred_supplier = models.ForeignKey(Supplier, null=True, blank=True, on_delete=models.SET_NULL, related_name='reorder_rules')
+    minimum_stock = models.PositiveIntegerField(default=20)
+    reorder_quantity = models.PositiveIntegerField(default=100)
+    auto_generate_po = models.BooleanField(default=False)
+    is_active = models.BooleanField(default=True)
+
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'medicine_id': self.medicine.id,
+            'medicine_name': self.medicine.name,
+            'preferred_supplier': self.preferred_supplier.name if self.preferred_supplier else None,
+            'minimum_stock': self.minimum_stock,
+            'reorder_quantity': self.reorder_quantity,
+            'auto_generate_po': self.auto_generate_po,
+            'is_active': self.is_active,
+        }
+
+
+class InventoryAlert(models.Model):
+    """
+    System-generated alert for expiry, low stock, out-of-stock, or reorder events.
+    Deduplication: one unresolved alert per (medicine, alert_type).
+    """
+    ALERT_TYPE_CHOICES = [
+        ('EXPIRY_NEAR', 'Expiry Near'),
+        ('EXPIRED', 'Expired'),
+        ('LOW_STOCK', 'Low Stock'),
+        ('OUT_OF_STOCK', 'Out of Stock'),
+        ('REORDER_TRIGGERED', 'Reorder Triggered'),
+    ]
+    SEVERITY_CHOICES = [
+        ('INFO', 'Info'),
+        ('WARNING', 'Warning'),
+        ('CRITICAL', 'Critical'),
+    ]
+
+    alert_type = models.CharField(max_length=30, choices=ALERT_TYPE_CHOICES)
+    severity = models.CharField(max_length=10, choices=SEVERITY_CHOICES, default='INFO')
+    medicine = models.ForeignKey(Medicine, null=True, blank=True, on_delete=models.CASCADE, related_name='inventory_alerts')
+    batch = models.ForeignKey(MedicineBatch, null=True, blank=True, on_delete=models.SET_NULL, related_name='alerts')
+    message = models.TextField()
+    threshold_value = models.IntegerField(null=True, blank=True)  # days or qty
+    is_read = models.BooleanField(default=False)
+    is_resolved = models.BooleanField(default=False)
+    resolved_by = models.ForeignKey(UserProfile, null=True, blank=True, on_delete=models.SET_NULL, related_name='resolved_alerts')
+    resolved_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'alert_type': self.alert_type,
+            'severity': self.severity,
+            'medicine_id': self.medicine.id if self.medicine else None,
+            'medicine_name': self.medicine.name if self.medicine else None,
+            'batch_id': self.batch.id if self.batch else None,
+            'batch_number': self.batch.batch_number if self.batch else None,
+            'message': self.message,
+            'threshold_value': self.threshold_value,
+            'is_read': self.is_read,
+            'is_resolved': self.is_resolved,
+            'resolved_by': self.resolved_by.title if self.resolved_by else None,
+            'resolved_at': self.resolved_at.isoformat() if self.resolved_at else None,
+            'created_at': self.created_at.isoformat(),
+            'created_at_formatted': self.created_at.strftime('%b %d, %Y, %I:%M %p'),
+        }

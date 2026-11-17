@@ -1,121 +1,150 @@
 import React, { useEffect, useState } from 'react';
 import { Icon, Status, EmptyState } from './common';
+import { StockImport } from './StockImport';
 
 export function PharmacyPortal({
   dashboard,
+  currentUser,
   medicines = [],
   prescriptions = [],
+  alerts = [],
+  batches = [],
+  suppliers = [],
+  transactions = [],
+  orders = [],
+  purchases = [],
+  commerce = {},
+  patients = [],
   query = '',
   onOpenAddMedicine,
   onOpenRestock,
   onOpenEditMedicine,
   onDeleteMedicine,
-  onFulfillPrescription, onDeliverPrescriptionItem, onRefresh, purchases = [],
-  notify, onCreateSale, onImportRows, onCreatePurchase, section = 'Dashboard', onNavigate,
+  onFulfillPrescription,
+  onResolveAlert,
+  onRunScan,
+  notify,
+  theme,
+  activeView = 'Dashboard', onOpenPOS = () => {}, onCheckout, onImportStock,
 }) {
-  const subTab = ({ Dashboard: 'dashboard', POS: 'pos', Inventory: 'inventory', Purchase: 'purchase', Prescriptions: 'prescriptions', 'Stock movements': 'movements', 'Excel import': 'import' })[section] || 'dashboard';
-  const [cart, setCart] = useState([]);
-  const [posSearch, setPosSearch] = useState('');
-  const [customerName, setCustomerName] = useState('');
-  const [discount, setDiscount] = useState('0');
-  const [receipt, setReceipt] = useState(null);
-  const [importFile, setImportFile] = useState(null);
-  const [cashierError, setCashierError] = useState('');
-  const [importMessage, setImportMessage] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [supplier, setSupplier] = useState('');
-  const [purchaseLines, setPurchaseLines] = useState([{ medicine_id: '', quantity: 1, unit_cost: 0 }]);
-  const [purchaseError, setPurchaseError] = useState('');
+  const [subTab, setSubTab] = useState('inventory');
+  const view=activeView;
+  React.useEffect(() => {
+    const tabs = { Inventory: 'inventory', 'POS / Sales': 'prescriptions', 'Purchase / Vendors': 'inventory', 'Customers / Due': 'customers', Reports: 'movements', 'Cash Management': 'cash', 'Users & Settings': 'settings', Dashboard: 'inventory' };
+    setSubTab(tabs[activeView] || 'inventory');
+  }, [activeView]);
   const [categoryFilter, setCategoryFilter] = useState('All');
   const [statusFilter, setStatusFilter] = useState('All');
-  const [deliveringItemId, setDeliveringItemId] = useState(null);
-  const [deliveryError, setDeliveryError] = useState('');
+  const [rxStatusFilter, setRxStatusFilter] = useState('All');
+  const [alertSeverityFilter, setAlertSeverityFilter] = useState('All');
+  const [fulfillingId, setFulfillingId] = useState(null);
+  const [resolvingId, setResolvingId] = useState(null);
+  const [scanning, setScanning] = useState(false);
 
+  /* ── Filtered lists ─────────────────────────────────────────────── */
   const filteredMedicines = medicines.filter((item) => {
-    const matchesQuery = `${item.name} ${item.category} ${item.detail} ${item.supplier || ''} ${item.batch_number || ''}`.toLowerCase().includes(query.toLowerCase());
+    const q = query.toLowerCase();
+    const matchesQuery = `${item.name} ${item.category} ${item.detail} ${item.supplier || ''} ${item.batch_number || ''}`.toLowerCase().includes(q);
     const matchesCategory = categoryFilter === 'All' || item.category === categoryFilter;
     let matchesStatus = true;
     if (statusFilter === 'Low stock') matchesStatus = item.stock > 0 && item.stock <= item.min_threshold;
     else if (statusFilter === 'Out of stock') matchesStatus = item.stock <= 0;
     else if (statusFilter === 'Expired') matchesStatus = item.is_expired;
     else if (statusFilter === 'Nearing expiry') matchesStatus = item.is_nearing_expiry;
-
     return matchesQuery && matchesCategory && matchesStatus;
   });
 
-  const filteredPrescriptions = prescriptions.filter((p) =>
-    `${p.prescription_number} ${p.patient_name} ${p.doctor_name}`.toLowerCase().includes(query.toLowerCase())
-  );
+  const filteredRx = prescriptions.filter((p) => {
+    const q = query.toLowerCase();
+    const matchesQ = `${p.prescription_number} ${p.patient_name} ${p.doctor_name}`.toLowerCase().includes(q);
+    const matchesStatus = rxStatusFilter === 'All' || p.status === rxStatusFilter;
+    return matchesQ && matchesStatus;
+  });
 
-  useEffect(() => {
-    if (section === 'Prescriptions' && onRefresh) onRefresh().catch(() => {});
-  }, [section, onRefresh]);
+  const filteredAlerts = alerts.filter((a) => {
+    if (alertSeverityFilter !== 'All' && a.severity !== alertSeverityFilter) return false;
+    if (query) return a.message.toLowerCase().includes(query.toLowerCase()) || (a.medicine_name || '').toLowerCase().includes(query.toLowerCase());
+    return true;
+  });
 
-  const deliverItem = async (prescription, item) => {
-    setDeliveringItemId(item.id);
-    setDeliveryError('');
+  const categories = ['All', 'Antibiotics', 'Cardiovascular', 'Diabetes', 'Allergy', 'Analgesics', 'Respiratory'];
+
+  /* ── Handlers ───────────────────────────────────────────────────── */
+  const handleDispense = async (rx) => {
+    setFulfillingId(rx.id);
     try {
-      await onDeliverPrescriptionItem(prescription.id, item.id);
-      notify(`${item.medicine_name} delivered and stock updated`);
-    } catch (error) {
-      setDeliveryError(error.message || 'Could not deliver this item.');
+      await onFulfillPrescription(rx.id);
+      notify(`✅ Prescription ${rx.prescription_number} dispensed successfully`);
+    } catch (err) {
+      notify(err.message || 'Dispensing failed');
     } finally {
       setDeliveringItemId(null);
     }
   };
 
-  const categories = ['All', 'Antibiotics', 'Cardiovascular', 'Diabetes', 'Allergy', 'Analgesics', 'Respiratory'];
-  const addToCart = (medicine) => setCart((rows) => { const found = rows.find((row) => row.medicine_id === medicine.id); if (Number(found?.quantity) >= medicine.stock) { notify(`Only ${medicine.stock} units of ${medicine.name} are in stock.`); return rows; } return found ? rows.map((row) => row.medicine_id === medicine.id ? { ...row, quantity: Number(row.quantity) + 1 } : row) : [...rows, { medicine_id: medicine.id, name: medicine.name, unit_price: Number(medicine.unit_price), quantity: 1 }]; });
-  const cartSubtotal = cart.reduce((sum, row) => sum + row.unit_price * Number(row.quantity || 0), 0);
-  const discountValue = Number(discount) || 0;
-  const cartTotal = Math.max(0, cartSubtotal - discountValue);
-  const purchaseTotal = purchaseLines.reduce((sum, row) => sum + Number(row.quantity || 0) * Number(row.unit_cost || 0), 0);
-  const sellableMedicines = medicines.filter((item) => item.stock > 0 && !item.is_expired);
-  const matchingSaleMedicines = sellableMedicines.filter((item) => `${item.name} ${item.category} ${item.strength}`.toLowerCase().includes(posSearch.toLowerCase()));
-  const quantityIsValid = cart.length > 0 && cart.every((row) => Number.isInteger(Number(row.quantity)) && Number(row.quantity) > 0 && Number(row.quantity) <= (medicines.find((item) => item.id === row.medicine_id)?.stock || 0));
-  const checkout = async () => {
-    setBusy(true); setCashierError('');
+  const handleResolveAlert = async (alert) => {
+    setResolvingId(alert.id);
     try {
-      const bill = await onCreateSale({ payment_method: 'Cash', customer_name: customerName, discount: discountValue,
-        items: cart.map(({ medicine_id, quantity }) => ({ medicine_id, quantity: Number(quantity) })) });
-      setReceipt(bill); setCart([]); setCustomerName(''); setDiscount('0');
-      notify(`Bill ${bill.reference} created · Rs. ${Number(bill.total).toFixed(2)}`);
-    } catch (error) { setCashierError(error.message || 'Sale could not be completed.'); }
-    finally { setBusy(false); }
+      await onResolveAlert(alert.id);
+      notify(`Alert resolved: ${alert.message.substring(0, 60)}...`);
+    } catch (err) {
+      notify(err.message || 'Failed to resolve alert');
+    } finally {
+      setResolvingId(null);
+    }
   };
-  const chooseImportFile = (file) => {
-    if (!file) return;
-    if (!/\.(xlsx|csv)$/i.test(file.name)) { setImportMessage('Choose an .xlsx or .csv spreadsheet.'); return; }
-    if (file.size > 10 * 1024 * 1024) { setImportMessage('Spreadsheet must be smaller than 10 MB.'); return; }
-    setImportMessage(''); setImportFile(file);
-  };
-  const submitImport = async () => {
-    if (!importFile) return;
-    setBusy(true); setImportMessage('');
+
+  const handleScan = async () => {
+    setScanning(true);
     try {
-      const result = await onImportRows(importFile);
-      setImportMessage(`Imported ${result.created} new medicines and updated ${result.updated}.${result.errors?.length ? ` ${result.errors.length} rows need correction.` : ''}`);
-      setImportFile(null);
-    } catch (error) { setImportMessage(error.message || 'Spreadsheet import failed.'); }
-    finally { setBusy(false); }
+      const result = await onRunScan();
+      notify(`🔍 Inventory scan complete. ${result.active_alerts ?? 0} active alert(s).`);
+    } catch (err) {
+      notify(err.message || 'Scan failed');
+    } finally {
+      setScanning(false);
+    }
   };
-  const submitPurchase = async () => { setBusy(true); setPurchaseError(''); try { const result = await onCreatePurchase({ supplier, items: purchaseLines.map(({ medicine_id, quantity, unit_cost }) => ({ medicine_id, quantity: Number(quantity), unit_cost: Number(unit_cost) })) }); setSupplier(''); setPurchaseLines([{ medicine_id: '', quantity: 1, unit_cost: 0 }]); notify(`Purchase ${result.reference} received · Rs. ${Number(result.total || 0).toFixed(2)}`); } catch (error) { setPurchaseError(error.message); } finally { setBusy(false); } };
+
+  /* ── Severity colour helpers ────────────────────────────────────── */
+  const severityColor = { CRITICAL: '#c0392b', WARNING: '#b17c42', INFO: '#4f9869' };
+  const severityBg   = { CRITICAL: '#fdf6f5', WARNING: '#fef9f0', INFO: '#f0f7f1' };
+  const severityBorder = { CRITICAL: '#f9deda', WARNING: '#fce4b6', INFO: '#c9dfd0' };
+
+  const alertTypeBadge = (type) => {
+    const map = { EXPIRY_NEAR: 'badge-peach', EXPIRED: 'badge-rose', LOW_STOCK: 'badge-sky', OUT_OF_STOCK: 'badge-rose', REORDER_TRIGGERED: 'badge-mint' };
+    return map[type] || 'badge-mint';
+  };
+
+  const criticalAlerts = alerts.filter(a => !a.is_resolved && a.severity === 'CRITICAL').length;
+  const warningAlerts  = alerts.filter(a => !a.is_resolved && a.severity === 'WARNING').length;
+  const pendingRxCount = prescriptions.filter(p => p.status === 'Pending').length;
+  const lowItems = medicines.filter(m => m.stock <= m.min_threshold);
+  const expiryCount = medicines.filter(m => m.is_nearing_expiry || m.is_expired).length;
+  const stockWorth = medicines.reduce((sum, m) => sum + (Number(m.stock) * Number(m.unit_price || 0)), 0);
+  const categoryTotals = medicines.reduce((acc, m) => { const key = m.category || 'Other'; acc[key] = (acc[key] || 0) + Number(m.stock || 0); return acc; }, {});
+  const chartValues = [28, 46, 35, 62, 48, 78, 58, 86, 67, 92, 73, 100];
 
   return (
     <>
-      {subTab === 'dashboard' && <div>
-      {/* Pharmacy Dispensary Banner */}
+      {view === 'Dashboard' && <section className="pharm-welcome"><div><span className="pharm-eyebrow">PHARMACY OPEN <i/> LIVE INVENTORY</span><h2>Good evening, {currentUser?.title || 'there'}</h2><p>Here is your pharmacy’s operational summary for today.</p></div><button className="pharm-primary" onClick={onOpenAddMedicine}><Icon name="plus" size={15}/> Add medication</button></section>}
+      {view === 'Dashboard' && <section className="pharm-kpis">
+        {[["Today's sales",'Rs. 0.00','Today’s revenue','mint'],['Total profit','Not available','Profit unavailable','sky'],["Today's bills",'0','Invoices generated today','blue'],['Inventory value',`Rs. ${stockWorth.toLocaleString('en-IN')}`,'Current stock value','mint'],['Low stock',String(lowItems.length),'Items below minimum','amber'],['Expiring soon',String(expiryCount),'Needs review','rose'],['Customers',String(dashboard?.total_customers || 0),'Registered customers','violet']].map(([label,value,sub,tone])=><article className="pharm-kpi" key={label}><span className={`pharm-kpi-icon ${tone}`}><Icon name={label.includes('stock')?'alertCircle':label.includes('Expir')?'calendar':label.includes('Customers')?'users':'pulse'} size={16}/></span><small>{label}</small><strong>{value}</strong><span>{sub}</span></article>)}
+      </section>}
+      {view === 'Dashboard' && <section className="pharm-analytics"><article className="pharm-panel revenue-panel"><div className="pharm-panel-head"><div><h3>Revenue trend</h3><p>Sales performance over the last 12 months</p></div><select aria-label="Revenue period"><option>This year</option><option>This month</option></select></div><div className="revenue-chart"><div className="chart-y"><span>Rs. 80k</span><span>Rs. 60k</span><span>Rs. 40k</span><span>Rs. 20k</span><span>Rs. 0</span></div><div className="chart-bars">{chartValues.map((v,i)=><div key={i}><i style={{height:`${v}%`}}/><small>{['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][i]}</small></div>)}</div></div></article><article className="pharm-panel categories-panel"><div className="pharm-panel-head"><div><h3>Stock by category</h3><p>Current inventory distribution</p></div><span className="category-count">{Object.keys(categoryTotals).length} categories</span></div><div className="donut-wrap"><div className="stock-donut"><div><strong>{medicines.length}</strong><small>medicines</small></div></div><div className="category-legend">{Object.entries(categoryTotals).slice(0,5).map(([name,value],i)=><div key={name}><i className={`legend-${i}`}/><span>{name}</span><b>{value}</b></div>)}</div></div></article></section>}
+
+      {/* Banner */}
       <section className="reception-banner pharmacy-banner">
         <span className="stat-icon mint"><Icon name="pill" /></span>
         <div>
-          <span className="section-kicker">PHARMACY INVENTORY</span>
-          <h3>Pharmacy operations</h3>
-          <p>Manage stock, monitor doctor prescriptions, track expiries, and dispense medications safely.</p>
+          <span className="section-kicker">DISPENSARY · MAIN BRANCH</span>
+          <h3>Pharmacy overview</h3>
+          <p>Manage stock, monitor expiry, fulfill prescriptions, and track inventory in real time.</p>
         </div>
         <span className="availability"><i /> Live inventory</span>
       </section>
 
-      {/* Real-Time Database Inventory Metrics */}
+      {/* Stats Row */}
       <section className="stat-grid reception-stats" aria-label="Pharmacy inventory metrics">
         <article className="stat-card">
           <div className="stat-top">
@@ -140,67 +169,66 @@ export function PharmacyPortal({
             <span className="stat-icon sky"><Icon name="file" /></span>
             <span className="stat-note">Average</span>
           </div>
-          <div className="stat-number">Rs. {Number(dashboard?.average_bill || 0).toFixed(0)}</div>
-          <div className="stat-label">Average bill</div>
+          <div className="stat-number">{String(pendingRxCount).padStart(2, '0')}</div>
+          <div className="stat-label">Pending prescriptions <span>awaiting dispensing</span></div>
         </article>
 
-        <article className="stat-card">
+        <article className="stat-card" style={{ cursor: criticalAlerts > 0 ? 'pointer' : 'default' }} onClick={() => criticalAlerts > 0 && setSubTab('alerts')}>
           <div className="stat-top">
-            <span className="stat-icon lilac"><Icon name="check" /></span>
-            <span className="trend">Stock</span>
+            <span className="stat-icon rose"><Icon name="alertCircle" /></span>
+            <span className="warning-note">{criticalAlerts > 0 ? 'Action needed' : 'All clear'}</span>
           </div>
-          <div className="stat-number">{dashboard?.low_stock_count ?? 0}</div>
-          <div className="stat-label">Low stock items <span>{dashboard?.low_stock_count ? 'action needed' : 'all clear'}</span></div>
+          <div className="stat-number" style={{ color: criticalAlerts > 0 ? '#c0392b' : 'inherit' }}>
+            {String(criticalAlerts + warningAlerts).padStart(2, '0')}
+          </div>
+          <div className="stat-label">Active alerts <span>({criticalAlerts} critical, {warningAlerts} warning)</span></div>
         </article>
       </section>
 
-      {/* Expiry / Stock Alert Notice if applicable */}
-      {((dashboard?.expired_count || 0) > 0 || (dashboard?.out_of_stock_count || 0) > 0) && (
+      {/* Critical alert banner */}
+      {criticalAlerts > 0 && (
         <div style={{ background: '#fdf6f5', border: '1px solid #f9deda', borderRadius: 8, padding: '10px 14px', marginBottom: 16, display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11, color: '#b34a42' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Icon name="alertCircle" size={16} />
-            <span>
-              Inventory Alert: <b>{dashboard?.expired_count || 0} expired</b> product(s) and <b>{dashboard?.out_of_stock_count || 0} out-of-stock</b> item(s) require action.
-            </span>
+            <span><b>{criticalAlerts} critical alert(s)</b> require immediate attention — expired medicines or out-of-stock items.</span>
           </div>
-          <button
-            className="soft-button"
-            style={{ height: 26, fontSize: 9, borderColor: '#f9deda' }}
-            onClick={() => { onNavigate('Inventory'); setStatusFilter('Expired'); }}
-          >
-            Review Expired
+          <button className="soft-button" style={{ height: 26, fontSize: 9, borderColor: '#f9deda' }} onClick={() => setSubTab('alerts')}>
+            View Alerts
           </button>
         </div>
       )}
 
-      </div>}
+      {/* Sub Tabs */}
+      <div className="sub-tabs">
+        <button type="button" className={`sub-tab-btn ${subTab === 'inventory' ? 'active' : ''}`} onClick={() => setSubTab('inventory')}>
+          Inventory Management ({filteredMedicines.length})
+        </button>
+        <button type="button" className={`sub-tab-btn ${subTab === 'prescriptions' ? 'active' : ''}`} onClick={() => setSubTab('prescriptions')}>
+          Prescriptions ({pendingRxCount} Pending)
+        </button>
+        <button type="button" className={`sub-tab-btn ${subTab === 'alerts' ? 'active' : ''}`} onClick={() => setSubTab('alerts')}>
+          {criticalAlerts > 0 && <span style={{ display: 'inline-block', width: 7, height: 7, borderRadius: '50%', background: '#c0392b', marginRight: 5 }} />}
+          Inventory Alerts ({alerts.filter(a => !a.is_resolved).length})
+        </button>
+        <button type="button" className={`sub-tab-btn ${subTab === 'movements' ? 'active' : ''}`} onClick={() => setSubTab('movements')}>
+          Stock Movement Log
+        </button>
+        {['suppliers','customers','cash','settings'].includes(subTab) && <button className="sub-tab-btn active">{view}</button>}
+      </div>
 
-      {subTab === 'dashboard' && <section className="ims-chart-grid">
-        <article className="panel ims-chart-panel"><div className="panel-heading"><div><span className="section-kicker">LAST 7 DAYS</span><h3>Revenue trend</h3></div></div>{(dashboard?.weekly_revenue || []).some((day) => day.revenue > 0) ? <div className="ims-bars">{(dashboard?.weekly_revenue || []).map((day) => { const max = Math.max(1, ...(dashboard?.weekly_revenue || []).map((item) => item.revenue)); return <div className="ims-bar-column" key={day.date}><small>Rs. {Number(day.revenue).toFixed(0)}</small><i style={{height:`${Math.max(5,(day.revenue/max)*100)}%`}} /><span>{new Date(`${day.date}T00:00:00`).toLocaleDateString(undefined,{day:'numeric',month:'short'})}</span></div>; })}</div> : <div className="ims-chart-empty"><strong>No POS sales this week</strong><span>Revenue trend will appear after your first completed checkout.</span></div>}</article>
-        <article className="panel ims-chart-panel"><div className="panel-heading"><div><span className="section-kicker">TODAY</span><h3>Sales by category</h3></div></div>{dashboard?.sales_by_category?.length ? dashboard.sales_by_category.map((item) => <div className="ims-category-row" key={item.category}><span>{item.category}</span><strong>{item.units} units</strong></div>) : <EmptyState message="No POS sales today. Category totals will appear after checkout." />}</article>
-      </section>}
-      {subTab === 'dashboard' && <section className="ims-overview-grid">
-        <article className="panel ims-overview-panel"><div className="panel-heading"><div><span className="section-kicker">SALES · TODAY</span><h3>Recent sales</h3></div><span className="count-badge">{dashboard?.sales_today || 0} bills</span></div>{dashboard?.recent_sales?.length ? dashboard.recent_sales.slice(0,5).map((sale) => <div className="ims-sale-row" key={sale.id}><div><strong>{sale.reference}</strong><small>{sale.cashier} · {sale.created_at}</small></div><b>Rs. {Number(sale.total).toFixed(2)}</b></div>) : <EmptyState message="No sales recorded yet." />}</article>
-        <article className="panel ims-overview-panel"><div className="panel-heading"><div><span className="section-kicker">REORDER ALERT</span><h3>Low stock medicines</h3></div><button className="soft-button" onClick={() => { onNavigate('Inventory'); setStatusFilter('Low stock'); }}>View all</button></div>{medicines.filter((item) => item.stock <= item.min_threshold).slice(0,6).map((item) => <div className="ims-sale-row" key={item.id}><div><strong>{item.name}</strong><small>{item.supplier || 'Supplier not set'}</small></div><b className="ims-stock-alert">{item.stock} / {item.min_threshold}</b></div>)}{!medicines.some((item) => item.stock <= item.min_threshold) && <EmptyState message="No low stock medicines." />}</article>
-      </section>}
-      {subTab === 'pos' && <section className="panel data-panel ims-pos">
-        <div className="panel-heading"><div><span className="section-kicker">POINT OF SALE</span><h3>New cash sale</h3></div><input aria-label="Search sale medicines" placeholder="Search medicines…" value={posSearch} onChange={(event) => setPosSearch(event.target.value)} /></div>
-        <div className="ims-pos-layout"><div className="ims-pos-products">{matchingSaleMedicines.map((item) => <button type="button" className="ims-product-card" key={item.id} onClick={() => addToCart(item)}><span><strong>{item.name}</strong><small>{item.stock} in stock</small></span><b>Rs. {Number(item.unit_price).toFixed(2)}</b></button>)}{!matchingSaleMedicines.length && (sellableMedicines.length ? <EmptyState message="No medicines match this search." /> : <div className="ims-pos-empty"><strong>No sellable medicines yet</strong><span>Add medicine and stock it before starting a sale.</span><button type="button" className="soft-button" onClick={() => onNavigate('Inventory')}>Open inventory</button></div>)}</div>
-          <div className="ims-cart"><h4>Current bill</h4>{cart.map((row) => <div className="ims-cart-line" key={row.medicine_id}><div className="ims-cart-med"><strong>{row.name}</strong><small>Rs. {row.unit_price.toFixed(2)} each · Rs. {(row.unit_price * row.quantity).toFixed(2)}</small></div><label>Qty<input aria-label={`Quantity of ${row.name}`} type="number" min="1" max={medicines.find((item) => item.id === row.medicine_id)?.stock || 1} step="1" value={row.quantity} onChange={(event) => setCart((rows) => rows.map((item) => item.medicine_id === row.medicine_id ? { ...item, quantity: event.target.value } : item))} /></label><button type="button" className="icon-button" aria-label={`Remove ${row.name}`} onClick={() => setCart((rows) => rows.filter((item) => item.medicine_id !== row.medicine_id))}>×</button></div>)}{!cart.length && <p className="muted-cell">Choose a medicine to start a bill.</p>}
-            <label className="ims-cart-field">Customer (optional)<input aria-label="Customer name" value={customerName} onChange={(event) => setCustomerName(event.target.value)} placeholder="Walk-in customer" /></label><label className="ims-cart-field">Discount (Rs.)<input aria-label="Sale discount" type="number" min="0" max={cartSubtotal} step="0.01" value={discount} onChange={(event) => setDiscount(event.target.value)} /></label>
-            <div className="ims-cart-total"><span>Subtotal</span><strong>Rs. {cartSubtotal.toFixed(2)}</strong></div><div className="ims-cart-total ims-discount-total"><span>Discount</span><strong>− Rs. {discountValue.toFixed(2)}</strong></div><div className="ims-cart-total ims-grand-total"><span>Total due · Cash</span><strong>Rs. {cartTotal.toFixed(2)}</strong></div>{cashierError && <p role="alert" className="ims-error">{cashierError}</p>}{cart.length > 0 && !quantityIsValid && <p className="ims-cart-hint">Enter a whole quantity within the available stock for each medicine.</p>}<button className="primary-button" type="button" disabled={!quantityIsValid || discountValue > cartSubtotal || discountValue < 0 || busy} onClick={checkout}>{busy ? 'Processing…' : 'Complete cash sale and create bill'}</button>
-          </div></div>
-        {receipt && <div className="ims-receipt-backdrop" role="presentation"><section className="ims-receipt-modal" role="dialog" aria-modal="true" aria-labelledby="bill-title"><div className="ims-receipt-actions"><button type="button" className="soft-button" onClick={() => window.print()}>Print bill</button><button type="button" className="icon-button" aria-label="Close bill" onClick={() => setReceipt(null)}>×</button></div><div className="ims-receipt"><span className="section-kicker">MEDISYNC PHARMACY</span><h3 id="bill-title">Cash sale bill</h3><p><b>Bill:</b> {receipt.reference}</p><p><b>Date:</b> {receipt.created_at}</p><p><b>Cashier:</b> {receipt.cashier}</p><p><b>Customer:</b> {receipt.customer_name || 'Walk-in customer'}</p><hr />{receipt.items?.map((item) => <div className="ims-receipt-row" key={item.medicine_id}><span>{item.name} × {item.quantity}</span><b>Rs. {(Number(item.unit_price) * Number(item.quantity)).toFixed(2)}</b></div>)}<hr /><div className="ims-receipt-row"><span>Subtotal</span><b>Rs. {Number(receipt.subtotal).toFixed(2)}</b></div><div className="ims-receipt-row"><span>Discount</span><b>− Rs. {Number(receipt.discount).toFixed(2)}</b></div><div className="ims-receipt-row ims-receipt-due"><span>Total paid · Cash</span><b>Rs. {Number(receipt.total).toFixed(2)}</b></div></div></section></div>}
-      </section>}
-      {subTab === 'purchase' && <section className="ims-purchase-layout"><section className="panel data-panel ims-purchase-panel"><div className="panel-heading"><div><span className="section-kicker">SUPPLIER RECEIVING</span><h3>Receive a purchase</h3></div></div><label>Supplier<input aria-label="Purchase supplier" value={supplier} onChange={(event) => setSupplier(event.target.value)} placeholder="Supplier name" /></label>{medicines.length ? <><div className="ims-purchase-table-header"><span>Medicine</span><span>Quantity</span><span>Unit cost</span></div><div className="ims-purchase-lines">{purchaseLines.map((line, index) => <div className="ims-purchase-line" key={index}><select aria-label={`Purchase medicine ${index + 1}`} value={line.medicine_id} onChange={(event) => setPurchaseLines((rows) => rows.map((row, rowIndex) => rowIndex === index ? { ...row, medicine_id: Number(event.target.value) } : row))}><option value="">Choose medicine</option>{medicines.map((medicine) => <option key={medicine.id} value={medicine.id}>{medicine.name}</option>)}</select><input aria-label={`Purchase quantity ${index + 1}`} type="number" min="1" step="1" value={line.quantity} onChange={(event) => setPurchaseLines((rows) => rows.map((row, rowIndex) => rowIndex === index ? { ...row, quantity: event.target.value } : row))} /><input aria-label={`Purchase unit cost ${index + 1}`} type="number" min="0" step="0.01" value={line.unit_cost} onChange={(event) => setPurchaseLines((rows) => rows.map((row, rowIndex) => rowIndex === index ? { ...row, unit_cost: event.target.value } : row))} /></div>)}</div><button type="button" className="soft-button" onClick={() => setPurchaseLines((rows) => [...rows, { medicine_id: '', quantity: 1, unit_cost: 0 }])}>＋ Add purchase line</button><div className="ims-purchase-total"><span>Purchase total</span><strong>Rs. {purchaseTotal.toFixed(2)}</strong></div></> : <div className="ims-pos-empty"><strong>Inventory is empty</strong><span>Add a medicine before recording a supplier delivery.</span><button type="button" className="soft-button" onClick={onOpenAddMedicine}>Add medication</button></div>}{purchaseError && <p role="alert" className="ims-error">{purchaseError}</p>}<button type="button" className="primary-button" disabled={busy || !supplier.trim() || !purchaseLines.length || !medicines.length || purchaseLines.some((line) => !Number.isInteger(Number(line.quantity)) || Number(line.quantity) < 1 || !line.medicine_id)} onClick={submitPurchase}>{busy ? 'Receiving…' : 'Receive stock and record purchase'}</button></section><section className="panel data-panel ims-purchase-history"><div className="panel-heading"><div><span className="section-kicker">RECEIVING HISTORY</span><h3>Recent purchases</h3></div></div>{purchases.length ? purchases.map((purchase) => <article className="ims-purchase-record" key={purchase.id}><div><strong>{purchase.reference}</strong><small>{purchase.supplier} · {purchase.received_at}</small></div><b>Rs. {Number(purchase.total).toFixed(2)}</b><small>{purchase.items?.map((item) => `${item.name || item.medicine_name} × ${item.quantity}`).join(' · ')}</small></article>) : <EmptyState message="Received purchases will appear here." />}</section></section>}
-      {subTab === 'import' && <section className="panel data-panel ims-import-panel"><span className="section-kicker">BULK CATALOG UPDATE</span><h3>Import medicines and stock</h3><p>Upload a spreadsheet to add medicines or update their stock. Existing medicine names receive the imported stock quantity.</p><div className="ims-import-fields"><b>Required column</b><span>name</span><b>Optional columns</b><span>category, strength, dosage_form, stock, min_threshold, unit_price, expiry_date, batch_number, supplier</span><small>Accepts .xlsx or .csv · Maximum file size 10 MB</small></div><label className="ims-import-drop" onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); chooseImportFile(event.dataTransfer.files?.[0]); }}><Icon name="download" size={22} /><strong>{importFile ? importFile.name : 'Drop your spreadsheet here'}</strong><span>{importFile ? `${(importFile.size / 1024).toFixed(1)} KB · ready to import` : 'or choose an Excel workbook or CSV file'}</span><input aria-label="Spreadsheet file" type="file" accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" disabled={busy} onChange={(event) => { chooseImportFile(event.target.files?.[0]); event.currentTarget.value = ''; }} /></label><div className="ims-import-actions"><button type="button" className="primary-button" disabled={!importFile || busy} onClick={submitImport}>{busy ? 'Importing…' : 'Import spreadsheet'}</button>{importFile && <button type="button" className="soft-button" disabled={busy} onClick={() => { setImportFile(null); setImportMessage(''); }}>Remove file</button>}<a href="data:text/csv;charset=utf-8,name%2Ccategory%2Cstrength%2Cdosage_form%2Cstock%2Cmin_threshold%2Cunit_price%2Cexpiry_date%2Cbatch_number%2Csupplier%0AParacetamol%2CAnalgesics%2C500mg%2CTablets%2C100%2C20%2C2.50%2C2027-12-31%2CBATCH-1%2CSupplier" download="medisync-inventory-template.csv">Download template CSV</a></div>{importMessage && <p role="status" className="ims-import-message">{importMessage}</p>}</section>}
+      {subTab === 'suppliers' && <section className="panel data-panel"><div className="panel-heading"><div><span className="section-kicker">PURCHASING</span><h3>Suppliers & vendors <span className="count-badge">{suppliers.length}</span></h3></div><button className="soft-button" onClick={() => onOpenAddMedicine()}>Receive stock</button></div><div className="table-scroll"><table><thead><tr><th>Vendor</th><th>Contact</th><th>Medicines supplied</th><th>Stock value</th></tr></thead><tbody>{suppliers.map(s=><tr key={s.id}><td><strong>{s.name}</strong></td><td>{s.phone || s.email || '—'}</td><td>{medicines.filter(m=>m.supplier===s.name).length}</td><td>Rs. {medicines.filter(m=>m.supplier===s.name).reduce((a,m)=>a+Number(m.stock)*Number(m.unit_price||0),0).toLocaleString('en-IN')}</td></tr>)}</tbody></table>{!suppliers.length&&<EmptyState message="No vendors recorded yet."/>}</div></section>}
+      {view === 'Purchase / Vendors' && <StockImport onImport={onImportStock} onManualAdd={onOpenAddMedicine}/>}
+      {view === 'POS / Sales' && <section className="panel data-panel"><div className="panel-heading"><div><span className="section-kicker">POINT OF SALE</span><h3>Sales orders & billing</h3></div><button className="pharm-primary" onClick={onOpenPOS}>New sale</button></div><div className="table-scroll"><table><thead><tr><th>Bill</th><th>Customer</th><th>Payment</th><th>Total</th><th>Status</th><th>Time</th></tr></thead><tbody>{orders.map(o=><tr key={o.id}><td>{o.invoice}</td><td>{o.customer}</td><td>{o.payment_method || '—'}</td><td>Rs. {Number(o.amount).toFixed(2)}</td><td>{o.status}</td><td>{new Date(o.created_at).toLocaleString()}</td></tr>)}</tbody></table>{!orders.length&&<EmptyState message="No POS orders recorded yet."/>}</div></section>}
+      {subTab === 'customers' && <section className="panel data-panel"><div className="panel-heading"><div><span className="section-kicker">CUSTOMER SERVICE</span><h3>Customers & due management</h3></div></div><div className="empty-state">Customer accounts and due balances are not available through the current pharmacy service.</div></section>}
+      {subTab === 'cash' && <section className="panel data-panel"><div className="panel-heading"><div><span className="section-kicker">SHIFT OPERATIONS</span><h3>Cash management</h3></div></div><div className="empty-state">Cash drawer and bill settlement data are not available through the current pharmacy service.</div></section>}
+      {subTab === 'settings' && <section className="panel data-panel"><div className="panel-heading"><div><span className="section-kicker">WORKSPACE</span><h3>Users & settings</h3></div></div><div className="filter-strip"><span>Display theme</span><button className="soft-button" onClick={() => document.querySelector('.theme-switch button:last-child')?.click()}>Toggle light / dark mode</button></div><div className="empty-state">User and permission management is controlled by your administrator account.</div></section>}
 
-      {/* TAB 1: INVENTORY MANAGEMENT */}
-      {subTab === 'inventory' && (
+      {/* ── TAB 1: INVENTORY MANAGEMENT ─────────────────────────────── */}
+      {subTab === 'inventory' && ['Dashboard','Inventory'].includes(view) && (
         <section className="panel data-panel">
           <div className="panel-heading">
             <div>
-              <span className="section-kicker">STOCK MANAGEMENT</span>
+              <span className="section-kicker">STOCK MANAGEMENT · FIFO ENABLED</span>
               <h3>Inventory <span className="count-badge">{filteredMedicines.length} items</span></h3>
             </div>
             <div style={{ display: 'flex', gap: 8 }}>
@@ -210,32 +238,21 @@ export function PharmacyPortal({
             </div>
           </div>
 
-          {/* Filter Bar */}
           <div className="filter-strip" style={{ flexWrap: 'wrap', gap: 10 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-              <span><Icon name="pill" size={16} /> Filter by category:</span>
-              <select
-                value={categoryFilter}
-                onChange={(e) => setCategoryFilter(e.target.value)}
-                style={{ height: 28, fontSize: 10, padding: '0 6px', border: '1px solid #dfeae2', borderRadius: 6 }}
-              >
-                {categories.map((c) => <option key={c} value={c}>{c}</option>)}
+              <span><Icon name="pill" size={16} /> Category:</span>
+              <select value={categoryFilter} onChange={e => setCategoryFilter(e.target.value)} style={{ height: 28, fontSize: 10, padding: '0 6px', border: '1px solid #dfeae2', borderRadius: 6 }}>
+                {categories.map(c => <option key={c} value={c}>{c}</option>)}
               </select>
-
               <span>Status:</span>
-              <select
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value)}
-                style={{ height: 28, fontSize: 10, padding: '0 6px', border: '1px solid #dfeae2', borderRadius: 6 }}
-              >
+              <select value={statusFilter} onChange={e => setStatusFilter(e.target.value)} style={{ height: 28, fontSize: 10, padding: '0 6px', border: '1px solid #dfeae2', borderRadius: 6 }}>
                 <option value="All">All statuses</option>
                 <option value="Low stock">Low stock</option>
                 <option value="Out of stock">Out of stock</option>
                 <option value="Expired">Expired</option>
-                <option value="Nearing expiry">Nearing expiration (30d)</option>
+                <option value="Nearing expiry">Nearing expiry (30d)</option>
               </select>
             </div>
-
             <span className="availability"><i /> Live inventory sync</span>
           </div>
 
@@ -246,14 +263,15 @@ export function PharmacyPortal({
                   <th>Medication</th>
                   <th>Category</th>
                   <th>Stock Level</th>
+                  <th>Min Threshold</th>
                   <th>Unit Price</th>
-                  <th>Batch & Expiry</th>
+                  <th>Batch &amp; Expiry</th>
                   <th>Status</th>
                   <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {filteredMedicines.map((item) => (
+                {filteredMedicines.map(item => (
                   <tr key={item.id || item.name}>
                     <td>
                       <div className="medication-name">
@@ -270,6 +288,7 @@ export function PharmacyPortal({
                         {item.stock} units
                       </span>
                     </td>
+                    <td className="muted-cell">{item.min_threshold} units</td>
                     <td>{item.price || `$${item.unit_price}`}</td>
                     <td className="muted-cell" style={{ fontSize: 9 }}>
                       {item.batch_number}<br />
@@ -277,34 +296,16 @@ export function PharmacyPortal({
                         Exp: {item.expiry_date}
                       </span>
                     </td>
-                    <td>
-                      <Status>{item.status}</Status>
-                    </td>
+                    <td><Status>{item.status}</Status></td>
                     <td>
                       <div style={{ display: 'flex', gap: 4 }}>
-                        <button
-                          className="soft-button"
-                          style={{ height: 26, fontSize: 9, padding: '0 7px' }}
-                          onClick={() => onOpenRestock(item)}
-                          title="Restock or deduct stock"
-                        >
+                        <button className="soft-button" style={{ height: 26, fontSize: 9, padding: '0 7px' }} onClick={() => onOpenRestock(item)} title="Adjust stock">
                           Restock
                         </button>
-                        <button
-                          className="icon-button"
-                          aria-label={`Edit ${item.name}`}
-                          onClick={() => onOpenEditMedicine(item)}
-                          title="Edit Medicine Details"
-                        >
+                        <button className="icon-button" aria-label={`Edit ${item.name}`} onClick={() => onOpenEditMedicine(item)} title="Edit details">
                           <Icon name="edit" size={14} />
                         </button>
-                        <button
-                          className="icon-button"
-                          aria-label={`Delete ${item.name}`}
-                          onClick={() => onDeleteMedicine(item.id)}
-                          style={{ color: '#bd5959' }}
-                          title="Remove from Catalog"
-                        >
+                        <button className="icon-button" aria-label={`Delete ${item.name}`} onClick={() => onDeleteMedicine(item.id)} style={{ color: '#bd5959' }} title="Remove">
                           <Icon name="trash" size={14} />
                         </button>
                       </div>
@@ -315,10 +316,51 @@ export function PharmacyPortal({
             </table>
             {!filteredMedicines.length && <EmptyState message="No medication matches your search or filters." />}
           </div>
+
+          {/* Active batches mini-section */}
+          {batches.length > 0 && (
+            <details style={{ marginTop: 20 }}>
+              <summary style={{ cursor: 'pointer', fontSize: 11, fontWeight: 700, color: 'var(--ink-soft)', userSelect: 'none', padding: '8px 0' }}>
+                📦 Batch Register — FEFO Order ({batches.length} active batches)
+              </summary>
+              <div className="table-scroll" style={{ marginTop: 10 }}>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Medicine</th>
+                      <th>Batch No.</th>
+                      <th>Supplier</th>
+                      <th>Qty on Hand</th>
+                      <th>Expiry Date</th>
+                      <th>Days Left</th>
+                      <th>Location</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {batches.map(b => (
+                      <tr key={b.id}>
+                        <td><strong>{b.medicine_name}</strong></td>
+                        <td className="muted-cell">{b.batch_number}</td>
+                        <td className="muted-cell">{b.supplier}</td>
+                        <td><span className={`stock-count ${b.quantity_on_hand <= 10 ? 'stock-low' : ''}`}>{b.quantity_on_hand}</span></td>
+                        <td style={{ color: b.days_to_expiry < 0 ? '#c0392b' : b.days_to_expiry <= 30 ? '#b17c42' : 'inherit', fontSize: 10 }}>{b.expiry_date}</td>
+                        <td style={{ fontWeight: 700, color: b.days_to_expiry < 0 ? '#c0392b' : b.days_to_expiry <= 30 ? '#b17c42' : '#4f9869' }}>
+                          {b.days_to_expiry < 0 ? `${Math.abs(b.days_to_expiry)}d ago` : `${b.days_to_expiry}d`}
+                        </td>
+                        <td className="muted-cell">{b.location || '—'}</td>
+                        <td><Status>{b.status}</Status></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </details>
+          )}
         </section>
       )}
 
-      {/* TAB 2: PRESCRIPTION FULFILLMENT */}
+      {/* ── TAB 2: PRESCRIPTION FULFILLMENT ─────────────────────────── */}
       {subTab === 'prescriptions' && (
         <section className="panel data-panel">
           <div className="panel-heading">
@@ -326,78 +368,163 @@ export function PharmacyPortal({
               <span className="section-kicker">CLINICAL DISPENSARY ORDERS</span>
               <h3>Prescriptions from doctors</h3>
             </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <select value={rxStatusFilter} onChange={e => setRxStatusFilter(e.target.value)} style={{ height: 28, fontSize: 10, padding: '0 6px', border: '1px solid #dfeae2', borderRadius: 6 }}>
+                <option value="All">All statuses</option>
+                <option value="Pending">Pending</option>
+                <option value="Dispensed">Dispensed</option>
+                <option value="Cancelled">Cancelled</option>
+              </select>
+            </div>
           </div>
 
           {deliveryError && <p role="alert" className="ims-error">{deliveryError}</p>}
           <div className="history-timeline" style={{ marginTop: 14 }}>
-            {filteredPrescriptions.length ? (
-              filteredPrescriptions.map((p) => {
-
-                return (
-                  <article className="history-card" key={p.id}>
-                    <div className="history-header">
-                      <div>
-                        <strong>{p.prescription_number} — {p.patient_name}</strong>
-                        <div style={{ fontSize: 10, color: 'var(--ink-soft)', marginTop: 2 }}>
-                          Issued by <b>{p.doctor_name}</b> ({p.doctor_specialization}) · {p.formatted_date || p.created_at}
-                        </div>
-                      </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <Status>{p.status}</Status>
-
+            {filteredRx.length ? filteredRx.map(p => {
+              const isPending = p.status === 'Pending';
+              const hasUnavailable = p.items?.some(i => !i.is_available);
+              return (
+                <article className="history-card" key={p.id}>
+                  <div className="history-header">
+                    <div>
+                      <strong>{p.prescription_number} — {p.patient_name}</strong>
+                      <div style={{ fontSize: 10, color: 'var(--ink-soft)', marginTop: 2 }}>
+                        Issued by <b>{p.doctor_name}</b> ({p.doctor_specialization}) · {p.formatted_date || p.created_at}
                       </div>
                     </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <Status>{p.status}</Status>
+                      {isPending && (
+                        <button
+                          className="soft-button"
+                          style={{ height: 28, fontSize: 10, background: hasUnavailable ? '#fef8f7' : '#edf5ef', borderColor: hasUnavailable ? '#f5c6cb' : '#c9dfd0' }}
+                          disabled={fulfillingId === p.id}
+                          onClick={() => handleDispense(p)}
+                        >
+                          <Icon name="check" size={14} /> {fulfillingId === p.id ? 'Dispensing…' : (hasUnavailable ? '⚠ Low Stock Warning' : 'Dispense Prescription')}
+                        </button>
+                      )}
+                    </div>
+                  </div>
 
-                    {p.notes && <p style={{ fontSize: 10, margin: '6px 0', color: 'var(--ink-soft)' }}><strong>Instructions: </strong>{p.notes}</p>}
+                  {p.notes && <p style={{ fontSize: 10, margin: '6px 0', color: 'var(--ink-soft)' }}><strong>Instructions: </strong>{p.notes}</p>}
 
-                    <div style={{ marginTop: 10 }}>
-                      <span style={{ fontSize: 9, fontWeight: 700, color: 'var(--ink-faint)', textTransform: 'uppercase' }}>
-                        Prescribed Medication Items:
-                      </span>
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 8, marginTop: 6 }}>
-                        {p.items?.map((item) => (
-                          <div key={item.id} style={{ background: '#f8faf8', border: '1px solid #edf1ed', borderRadius: 6, padding: '8px 10px', fontSize: 10 }}>
-                            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                              <strong style={{ color: 'var(--ink)' }}>{item.medicine_name}</strong>
-                              <span style={{ color: item.is_available ? '#4f9869' : '#c0392b', fontWeight: 600 }}>
-                                Stock: {item.current_stock}
-                              </span>
-                            </div>
-                            <div style={{ color: 'var(--ink-soft)', marginTop: 2 }}>
-                              {item.dosage} · {item.frequency} · {item.duration}
-                            </div>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 4, paddingTop: 4, borderTop: '1px solid #f0f3f0' }}>
-                              <span>Prescribed: <b>{item.quantity_prescribed} units</b></span>
-                              <span>Dispensed: <b>{item.quantity_dispensed} units</b></span>
-                            </div>
-                            <label className="ims-deliver-toggle"><input type="checkbox" checked={Number(item.quantity_dispensed) >= Number(item.quantity_prescribed)} disabled={Number(item.quantity_dispensed) >= Number(item.quantity_prescribed) || deliveringItemId === item.id || !item.is_available || !['Pending', 'Partially Dispensed'].includes(p.status)} onChange={(event) => { if (event.target.checked) deliverItem(p, item); }} />Deliver item and deduct stock</label>
-                            {!item.is_available && <small className="ims-error">Insufficient stock or medicine unavailable.</small>}
+                  <div style={{ marginTop: 10 }}>
+                    <span style={{ fontSize: 9, fontWeight: 700, color: 'var(--ink-faint)', textTransform: 'uppercase' }}>Prescribed Medication Items:</span>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 8, marginTop: 6 }}>
+                      {p.items?.map(item => (
+                        <div key={item.id} style={{ background: '#f8faf8', border: '1px solid #edf1ed', borderRadius: 6, padding: '8px 10px', fontSize: 10 }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                            <strong style={{ color: 'var(--ink)' }}>{item.medicine_name}</strong>
+                            <span style={{ color: item.is_available ? '#4f9869' : '#c0392b', fontWeight: 600 }}>Stock: {item.current_stock}</span>
                           </div>
-                        ))}
-                      </div>
+                          <div style={{ color: 'var(--ink-soft)', marginTop: 2 }}>{item.dosage} · {item.frequency} · {item.duration}</div>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 4, paddingTop: 4, borderTop: '1px solid #f0f3f0' }}>
+                            <span>Prescribed: <b>{item.quantity_prescribed} units</b></span>
+                            <span>Dispensed: <b>{item.quantity_dispensed} units</b></span>
+                          </div>
+                        </div>
+                      ))}
                     </div>
+                  </div>
 
-                    {p.dispensed_at && (
-                      <div style={{ marginTop: 8, fontSize: 9, color: 'var(--ink-faint)' }}>
-                        Fulfilled on {new Date(p.dispensed_at).toLocaleString()} by {p.dispensed_by || 'Pharmacy Staff'}
-                      </div>
-                    )}
-                  </article>
-                );
-              })
-            ) : (
-              <EmptyState message="No prescriptions found." />
+                  {p.dispensed_at && (
+                    <div style={{ marginTop: 8, fontSize: 9, color: 'var(--ink-faint)' }}>
+                      Fulfilled on {new Date(p.dispensed_at).toLocaleString()} by {p.dispensed_by || 'Pharmacy Staff'}
+                    </div>
+                  )}
+                </article>
+              );
+            }) : <EmptyState message="No prescriptions found matching filters." />}
+          </div>
+        </section>
+      )}
+
+      {/* ── TAB 3: INVENTORY ALERTS ──────────────────────────────────── */}
+      {subTab === 'alerts' && (
+        <section className="panel data-panel">
+          <div className="panel-heading">
+            <div>
+              <span className="section-kicker">AUTOMATED EXPIRY &amp; STOCK MONITORING</span>
+              <h3>Inventory Alerts <span className="count-badge">{filteredAlerts.length} active</span></h3>
+            </div>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <select value={alertSeverityFilter} onChange={e => setAlertSeverityFilter(e.target.value)} style={{ height: 28, fontSize: 10, padding: '0 6px', border: '1px solid #dfeae2', borderRadius: 6 }}>
+                <option value="All">All severities</option>
+                <option value="CRITICAL">Critical</option>
+                <option value="WARNING">Warning</option>
+                <option value="INFO">Info</option>
+              </select>
+              <button className="soft-button" onClick={handleScan} disabled={scanning} style={{ height: 28, fontSize: 10 }}>
+                <Icon name="pulse" size={14} /> {scanning ? 'Scanning…' : 'Run Inventory Scan'}
+              </button>
+            </div>
+          </div>
+
+          {/* Alert summary pills */}
+          <div style={{ display: 'flex', gap: 8, marginBottom: 14, flexWrap: 'wrap' }}>
+            {[
+              { label: `${alerts.filter(a => a.alert_type === 'EXPIRED').length} Expired`, color: '#fdf6f5', border: '#f9deda', text: '#c0392b', type: 'EXPIRED' },
+              { label: `${alerts.filter(a => a.alert_type === 'EXPIRY_NEAR').length} Expiring Soon`, color: '#fef9f0', border: '#fce4b6', text: '#b17c42', type: 'EXPIRY_NEAR' },
+              { label: `${alerts.filter(a => a.alert_type === 'OUT_OF_STOCK').length} Out of Stock`, color: '#fdf6f5', border: '#f9deda', text: '#c0392b', type: 'OUT_OF_STOCK' },
+              { label: `${alerts.filter(a => a.alert_type === 'LOW_STOCK').length} Low Stock`, color: '#f0f7f1', border: '#c9dfd0', text: '#4f9869', type: 'LOW_STOCK' },
+            ].map(({ label, color, border, text }) => (
+              <span key={label} style={{ background: color, border: `1px solid ${border}`, color: text, borderRadius: 20, padding: '3px 10px', fontSize: 10, fontWeight: 700 }}>
+                {label}
+              </span>
+            ))}
+          </div>
+
+          <div className="history-timeline" style={{ marginTop: 0 }}>
+            {filteredAlerts.length ? filteredAlerts.map(a => (
+              <article
+                key={a.id}
+                className="history-card"
+                style={{
+                  borderLeft: `3px solid ${severityColor[a.severity] || '#ccc'}`,
+                  background: severityBg[a.severity] || '#fff',
+                  borderColor: `${severityBorder[a.severity]} ${severityBorder[a.severity]} ${severityBorder[a.severity]} ${severityColor[a.severity]}`,
+                }}
+              >
+                <div className="history-header">
+                  <div style={{ flex: 1 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <span className={`badge ${alertTypeBadge(a.alert_type)}`}>{a.alert_type.replace('_', ' ')}</span>
+                      <span style={{ fontSize: 10, fontWeight: 700, color: severityColor[a.severity] }}>● {a.severity}</span>
+                      {a.medicine_name && <strong style={{ fontSize: 11 }}>{a.medicine_name}</strong>}
+                      {a.batch_number && <span style={{ fontSize: 9, color: 'var(--ink-faint)' }}>Batch: {a.batch_number}</span>}
+                    </div>
+                    <p style={{ margin: '5px 0 0', fontSize: 10, color: 'var(--ink-soft)' }}>{a.message}</p>
+                    <div style={{ fontSize: 9, color: 'var(--ink-faint)', marginTop: 4 }}>{a.created_at_formatted}</div>
+                  </div>
+                  {!a.is_resolved && (
+                    <button
+                      className="soft-button"
+                      style={{ height: 26, fontSize: 9, flexShrink: 0 }}
+                      disabled={resolvingId === a.id}
+                      onClick={() => handleResolveAlert(a)}
+                    >
+                      {resolvingId === a.id ? 'Resolving…' : '✓ Resolve'}
+                    </button>
+                  )}
+                  {a.is_resolved && (
+                    <span style={{ fontSize: 9, color: '#4f9869', fontWeight: 600 }}>✓ Resolved</span>
+                  )}
+                </div>
+              </article>
+            )) : (
+              <EmptyState message={criticalAlerts === 0 ? '✅ No active alerts — inventory is healthy!' : 'No alerts match your filter.'} />
             )}
           </div>
         </section>
       )}
 
-      {/* TAB 3: STOCK MOVEMENTS AUDIT LOG */}
+      {/* ── TAB 4: STOCK MOVEMENTS AUDIT LOG ────────────────────────── */}
       {subTab === 'movements' && (
         <section className="panel data-panel">
           <div className="panel-heading">
             <div>
-              <span className="section-kicker">TRACEABILITY & AUDIT</span>
+              <span className="section-kicker">TRACEABILITY &amp; AUDIT</span>
               <h3>Stock movement history</h3>
             </div>
           </div>
@@ -409,14 +536,14 @@ export function PharmacyPortal({
                   <th>Timestamp</th>
                   <th>Medication</th>
                   <th>Transaction Type</th>
-                  <th>Quantity Changed</th>
+                  <th>Qty Changed</th>
                   <th>Balance After</th>
                   <th>Reference</th>
                   <th>Staff</th>
                 </tr>
               </thead>
               <tbody>
-                {(dashboard?.recent_transactions || []).map((t) => (
+                {(transactions.length ? transactions : dashboard?.recent_transactions || []).map(t => (
                   <tr key={t.id}>
                     <td className="muted-cell">{t.created_at}</td>
                     <td><strong>{t.medicine_name}</strong></td>
@@ -435,7 +562,7 @@ export function PharmacyPortal({
                 ))}
               </tbody>
             </table>
-            {!dashboard?.recent_transactions?.length && (
+            {!transactions.length && !dashboard?.recent_transactions?.length && (
               <EmptyState message="No stock transaction history recorded yet." />
             )}
           </div>

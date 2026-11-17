@@ -37,6 +37,7 @@ const parseResponse = async (response) => {
     const message = typeof detail === 'string' ? detail : Object.entries(detail || {}).map(([key, value]) => `${key}: ${Array.isArray(value) ? value.join(', ') : JSON.stringify(value)}`).join(' · ');
     const error = new Error(message || `Request failed (${response.status})`);
     error.status = response.status;
+    error.payload = payload;
     throw error;
   }
   return payload;
@@ -96,20 +97,51 @@ export const api = {
   endPatientSession: (sessionId) => request(`/doctor/sessions/${sessionId}/end/`, 'POST', {}),
   saveSessionPrescription: (data) => request('/doctor/prescriptions/', 'POST', data),
   createConsultation: (data) => request('/doctor/consultations/', 'POST', data),
+  getPatientSummary: async (patientId) => {
+    const result = await request('/records/summary/', 'POST', { patient_id: patientId });
+    return { ...(result.summary || {}), source_references: result.sources || result.summary?.source_references || [] };
+  },
+  openReportDocument: async (url) => {
+    const response = await fetch(`${API_BASE}${url}`, { headers: { ...(sessionStorage.getItem(ACCESS_KEY) ? { Authorization: `Bearer ${sessionStorage.getItem(ACCESS_KEY)}` } : {}) } });
+    if (!response.ok) throw new Error(`Could not open report (${response.status}).`);
+    const blob = await response.blob();
+    window.open(URL.createObjectURL(blob), '_blank', 'noopener,noreferrer');
+  },
   getPrescriptions: (params = {}) => request(`/doctor/prescriptions/${query(params)}`),
   getPharmacyDashboard: () => request('/pharmacy/dashboard/'),
-  createPharmacySale: (data) => request('/pharmacy/sales/', 'POST', data),
-  getPharmacyPurchases: () => request('/pharmacy/purchases/'),
-  createPharmacyPurchase: (data) => request('/pharmacy/purchases/', 'POST', data),
-  importPharmacyMedicines: (file) => { const form = new FormData(); form.append('file', file); return request('/pharmacy/import/', 'POST', form); },
+  getPharmacyCommerce: () => request('/pharmacy/commerce/'),
+  checkoutPharmacy: (data) => request('/pharmacy/checkout/', 'POST', data),
+  importStock: async (file) => { const form = new FormData(); form.append('file', file); return parseResponse(await fetch(`${API_BASE}/pharmacy/import-stock/`, { method: 'POST', headers: { ...(sessionStorage.getItem(ACCESS_KEY) ? { Authorization: `Bearer ${sessionStorage.getItem(ACCESS_KEY)}` } : {}) }, body: form })); },
   getMedicines: (params = {}) => request(`/medicines/${query(params)}`),
+  getPOSInventory: async () => {
+    const payload = await request('/pharmacy/pos-inventory/');
+    const rows = Array.isArray(payload) ? payload : (payload.results || payload.items || payload.medicines || []);
+    return rows.map((m) => ({ ...m, id: m.id ?? m.medicine_id, name: m.name ?? m.medicineName, detail: m.detail ?? m.genericName ?? '', category: m.category ?? '', batch_number: m.batch_number ?? m.batchNumber ?? '', unit_price: Number(m.unit_price ?? m.sellingPrice ?? 0), stock: Number(m.stock ?? m.quantity ?? 0) })).filter((m) => m.id != null && m.stock > 0);
+  },
+  getPharmacyCustomers: () => request('/pharmacy/customers/'),
   createMedicine: (data) => request('/medicines/', 'POST', data),
   updateMedicine: (id, data) => request(`/medicines/${id}/`, 'PUT', data),
   deleteMedicine: (id) => request(`/medicines/${id}/`, 'DELETE'),
   updateStock: (id, action, quantity, notes = '', reference = '') => request(`/medicines/${id}/stock/`, 'POST', { action, quantity, notes, reference }),
   getPharmacyPrescriptions: (params = {}) => request(`/pharmacy/prescriptions/${query(params)}`),
   fulfillPrescription: (id) => request(`/pharmacy/prescriptions/${id}/fulfill/`, 'POST', {}),
-  deliverPrescriptionItem: (prescriptionId, itemId) => request(`/pharmacy/prescriptions/${prescriptionId}/items/${itemId}/deliver/`, 'POST', {}),
+  // Batch management
+  getBatches: (params = {}) => request(`/pharmacy/batches/${query(params)}`),
+  receiveBatch: (data) => request('/pharmacy/batches/', 'POST', data),
+  updateBatch: (id, data) => request(`/pharmacy/batches/${id}/`, 'PATCH', data),
+  // Suppliers
+  getSuppliers: (params = {}) => request(`/pharmacy/suppliers/${query(params)}`),
+  createSupplier: (data) => request('/pharmacy/suppliers/', 'POST', data),
+  updateSupplier: (id, data) => request(`/pharmacy/suppliers/${id}/`, 'PATCH', data),
+  // Inventory Alerts
+  getInventoryAlerts: (params = {}) => request(`/pharmacy/alerts/${query(params)}`),
+  resolveAlert: (id) => request(`/pharmacy/alerts/${id}/resolve/`, 'POST', {}),
+  runInventoryScan: () => request('/pharmacy/scan/', 'POST', {}),
+  // Stock transactions
+  getStockTransactions: (params = {}) => request(`/pharmacy/transactions/${query(params)}`),
+  // Reorder rules
+  getReorderRules: () => request('/pharmacy/reorder-rules/'),
+  createReorderRule: (data) => request('/pharmacy/reorder-rules/', 'POST', data),
   getHospitalDashboard: () => request('/hospital/dashboard/'),
   updateHospitalProfile: (data) => request('/hospital/profile/', 'PATCH', data),
   getHospitalDoctors: (params = {}) => request(`/hospital/doctors/${query(params)}`),
