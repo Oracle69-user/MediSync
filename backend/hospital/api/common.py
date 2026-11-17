@@ -3,7 +3,7 @@ import json
 from django.db.models import Q
 from django.http import JsonResponse
 from django.utils import timezone
-from hospital.models import AuditLog, HospitalOrganization, PatientConsent, UserProfile
+from hospital.models import Appointment, AuditLog, HospitalOrganization, PatientConsent, UserProfile
 
 
 def json_response(data, status=200):
@@ -42,6 +42,13 @@ def patient_accessible_by_doctor(patient, profile):
     )
 
 
+def patient_has_active_doctor_session(patient, profile):
+    return bool(
+        patient.care_sessions.filter(doctor=profile, ended_at__isnull=True).exists()
+        or Appointment.objects.filter(patient=patient, doctor=profile, status='In Progress').exists()
+    )
+
+
 def receptionist_hospital(profile):
     if not profile or profile.role != 'receptionist':
         return None
@@ -62,5 +69,20 @@ def patient_payload(patient, profile):
     if profile and profile.role == 'receptionist':
         for field in ('address', 'condition', 'blood_group', 'emergency_contact', 'allergies'):
             payload.pop(field, None)
-        payload['condition'] = '—'
+    return payload
+
+
+def assignment_payload(assignment, profile):
+    payload = assignment.to_dict()
+    if profile and profile.role == 'receptionist':
+        payload.pop('notes', None)
+    return payload
+
+
+def appointment_payload(appointment, profile):
+    payload = appointment.to_dict()
+    if profile and profile.role == 'receptionist':
+        # Reception needs scheduling data only; free-text appointment notes can
+        # contain clinical details and stay out of every receptionist response.
+        payload.pop('notes', None)
     return payload

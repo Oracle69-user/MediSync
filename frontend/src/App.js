@@ -27,7 +27,7 @@ const toInputTime = (value = '') => {
 function App() {
   const [active, setActive] = useState(() => {
     const role = getCurrentUser().role;
-    return role === 'receptionist' ? 'Reception' : role === 'pharmacist' ? 'Pharmacy' : role === 'patient' ? 'My health' : role === 'hospital' ? 'Hospital' : 'Overview';
+    return role === 'receptionist' ? 'Reception' : role === 'pharmacist' ? 'Dashboard' : role === 'patient' ? 'My health' : role === 'hospital' ? 'Hospital' : 'Overview';
   });
   const [query, setQuery] = useState('');
   const [toast, setToast] = useState('');
@@ -51,7 +51,7 @@ function App() {
   const [medicines, setMedicines] = useState([]);
   const [doctors, setDoctors] = useState([]);
   const [prescriptions, setPrescriptions] = useState([]);
-  const [medicalReports, setMedicalReports] = useState([]);
+  const [pharmacyPurchases, setPharmacyPurchases] = useState([]);
   const [receptionOverview, setReceptionOverview] = useState(null);
   const [doctorDashboard, setDoctorDashboard] = useState(null);
   const [pharmacyDashboard, setPharmacyDashboard] = useState(null);
@@ -69,6 +69,8 @@ function App() {
   const [showAddPatient, setShowAddPatient] = useState(false);
   const [assigningPatient, setAssigningPatient] = useState(null);
   const [historyPatientId, setHistoryPatientId] = useState(null);
+  const [historyCareSession, setHistoryCareSession] = useState(null);
+  const [sessionPatientHistory, setSessionPatientHistory] = useState(null);
   const [consultingPatient, setConsultingPatient] = useState(null);
   const [appointmentWorkspace, setAppointmentWorkspace] = useState(null);
   const [appointmentHistory, setAppointmentHistory] = useState(null);
@@ -99,7 +101,7 @@ function App() {
       ? [['medicines', api.getMedicines], ['pharmacyDashboard', api.getPharmacyDashboard], ['prescriptions', api.getPharmacyPrescriptions], ['patients', api.getPharmacyCustomers], ['pharmacyExtra', async () => { const [alerts,batches,suppliers,transactions,rules,commerce] = await Promise.all([api.getInventoryAlerts(),api.getBatches(),api.getSuppliers(),api.getStockTransactions(),api.getReorderRules(),api.getPharmacyCommerce()]); return {alerts,batches,suppliers,transactions,rules,...commerce}; }]]
       : role === 'hospital'
       ? [['hospitalDashboard', api.getHospitalDashboard], ['hospitalDoctors', api.getHospitalDoctors], ['hospitalPatients', api.getHospitalPatients], ['hospitalAppointments', api.getHospitalAppointments]]
-      : [['patients', api.getAssignedPatients], ['appointments', api.getAppointments], ['medicines', api.getMedicines], ['doctors', api.getDoctors], ['doctorDashboard', api.getDoctorDashboard], ['prescriptions', api.getPrescriptions], ['medicalReports', api.getDoctorReports]];
+      : [['patients', api.getAssignedPatients], ['appointments', api.getAppointments], ['medicines', api.getMedicines], ['doctors', api.getDoctors], ['doctorDashboard', api.getDoctorDashboard], ['prescriptions', api.getPrescriptions]];
     try {
       const results = await Promise.all(specs.map(async ([key, fn]) => [key, await fn()]));
       const next = Object.fromEntries(results);
@@ -139,7 +141,7 @@ function App() {
       if (!activeSession) return;
       setCurrentUser(user);
       setUserState(user);
-      setActive(user.role === 'receptionist' ? 'Reception' : user.role === 'pharmacist' ? 'Pharmacy' : user.role === 'patient' ? 'My health' : user.role === 'hospital' ? 'Hospital' : 'Overview');
+      setActive(user.role === 'receptionist' ? 'Reception' : user.role === 'pharmacist' ? 'Dashboard' : user.role === 'patient' ? 'My health' : user.role === 'hospital' ? 'Hospital' : 'Overview');
     }).catch(() => {
       if (!activeSession) return;
       clearSession();
@@ -158,7 +160,7 @@ function App() {
         sessionStorage.setItem('medisync_access', res.access || res.token);
         if (res.refresh) sessionStorage.setItem('medisync_refresh', res.refresh);
         if (res.user.role === 'receptionist') setActive('Reception');
-        else if (res.user.role === 'pharmacist') setActive('Pharmacy');
+        else if (res.user.role === 'pharmacist') setActive('Dashboard');
         else if (res.user.role === 'patient') setActive('My health');
         else if (res.user.role === 'hospital') setActive('Hospital');
         else setActive('Overview');
@@ -281,10 +283,31 @@ function App() {
     }
   };
 
+  const handleStartConsultation = async (patient) => {
+    try {
+      const appointment = await api.createAppointment({
+        patient_id: patient.id,
+        doctor_id: currentUser.id,
+        date: new Date().toISOString().slice(0, 10),
+        time: new Date().toTimeString().slice(0, 5),
+        reason: 'Consultation',
+      });
+      await handleStartAppointment(appointment);
+    } catch (err) {
+      setApiError(err.message || 'Could not start a consultation for this patient.');
+    }
+  };
+
   // Consultation Submission
   const handleSaveConsultation = async (consultationData) => {
     try {
       await api.createConsultation(consultationData);
+      if (consultationData.session_id) {
+        try { await api.endPatientSession(consultationData.session_id); }
+        catch (endError) { setApiError(`Consultation saved, but session closure needs attention: ${endError.message}`); }
+        setHistoryCareSession(null);
+        setSessionPatientHistory(null);
+      }
       await refreshData();
       notify(consultationData.appointment_id ? 'Appointment completed and consultation saved' : `Consultation for ${consultationData.diagnosis} recorded successfully`);
       setAppointmentWorkspace(null);
@@ -333,6 +356,11 @@ function App() {
       await refreshData();
       notify(`Stock successfully ${action === 'ADD' ? 'restocked' : 'deducted'}`);
     } catch (err) { setApiError(err.message); throw err; }
+  };
+
+  const handleDeliverPrescriptionItem = async (prescriptionId, itemId) => {
+    await api.deliverPrescriptionItem(prescriptionId, itemId);
+    await refreshData();
   };
 
   // Prescription Fulfillment Handler
@@ -386,10 +414,14 @@ function App() {
     'Incoming Appointments': 'Incoming appointments',
     Patients: 'Patients',
     Prescriptions: 'Prescriptions',
-    Reports: 'Medical reports',
     Profile: 'Profile & settings',
     Reception: 'Reception desk',
-    Pharmacy: 'Pharmacy',
+    Dashboard: 'Dashboard',
+    POS: 'Point of Sale',
+    Inventory: 'Inventory',
+    Purchase: 'Purchase',
+    'Stock movements': 'Stock movements',
+    'Excel import': 'Excel import',
     'My health': 'My health',
     Hospital: 'Hospital overview',
   }[active];
@@ -557,11 +589,11 @@ function App() {
     } else if (currentUser.role === 'pharmacist') {
       return {
         symbol: 'P',
-        brandSubtitle: 'DISPENSARY · INVENTORY MANAGEMENT',
-        workspaceTitle: 'Pharmacy Dispensary',
-        workspaceSub: 'Central Warehouse',
+        brandSubtitle: 'IMS · INVENTORY MANAGEMENT SYSTEM',
+        workspaceTitle: 'Inventory Management',
+        workspaceSub: 'Pharmacy Operations',
         tagClass: 'role-badge-pharmacist',
-        roleLabel: 'Pharmacy Staff',
+        roleLabel: 'IMS Pharmacist',
       };
     } else if (currentUser.role === 'hospital') {
       return {
@@ -611,12 +643,10 @@ function App() {
         { label: 'Overview', icon: 'grid', group: 'WORKSPACE' },
         { label: 'Incoming Appointments', icon: 'calendar', group: 'CLINICAL' },
         { label: 'Patients', icon: 'users', group: 'CLINICAL' },
-        { label: 'Prescriptions', icon: 'file', group: 'CLINICAL', badge: prescriptions.filter((p) => p.status === 'Pending').length || null },
-        { label: 'Reports', icon: 'file', group: 'CLINICAL' },
         { label: 'Profile', icon: 'users', group: 'ACCOUNT' },
       ];
     }
-  }, [currentUser.role, prescriptions]);
+  }, [currentUser.role]);
 
   if (!isLoggedIn) {
     return (
@@ -631,7 +661,7 @@ function App() {
     <div className={`app-shell ${currentUser.role === 'pharmacist' ? `pharmacy-shell theme-${dashboardTheme}` : ''}`}>
       {/* Sidebar Navigation */}
       <aside className={`sidebar ${mobileNavOpen ? 'mobile-open' : ''}`}>
-        <a className="brand" href="#overview" onClick={() => setActive(currentUser.role === 'receptionist' ? 'Reception' : currentUser.role === 'pharmacist' ? 'Pharmacy' : currentUser.role === 'patient' ? 'My health' : currentUser.role === 'hospital' ? 'Hospital' : 'Overview')} aria-label="MediSync home">
+        <a className="brand" href="#overview" onClick={() => setActive(currentUser.role === 'receptionist' ? 'Reception' : currentUser.role === 'pharmacist' ? 'Dashboard' : currentUser.role === 'patient' ? 'My health' : currentUser.role === 'hospital' ? 'Hospital' : 'Overview')} aria-label="MediSync home">
           <span className="brand-mark"><span /><i /></span>
             <span className="brand-name">Mero<span>Pharma</span><small>{roleMeta.brandSubtitle}</small></span>
         </a>
@@ -764,8 +794,8 @@ function App() {
                   ? 'A clearer picture of care, all in one place.'
                   : active === 'Reception'
                   ? 'Front desk operations, patient check-ins, and physician dispatch.'
-                  : active === 'Pharmacy'
-                  ? 'Dispensary warehouse, stock movements, and prescription fulfillment.'
+                  : currentUser.role === 'pharmacist'
+                  ? ({ Dashboard: 'Sales, stock, expiries, and pharmacy activity.', POS: 'Create cash sales and update stock automatically.', Inventory: 'Add medicines, update prices, and manage stock levels.', Purchase: 'Record supplier deliveries and receive stock.', Prescriptions: 'Review and dispense doctor prescriptions.', 'Stock movements': 'Review recorded stock additions and deductions.', 'Excel import': 'Import medicines and opening stock from a spreadsheet.' }[active] || 'Manage pharmacy operations.')
                   : `Everything you need to manage ${active.toLowerCase()} in MediSync.`}
               </p>
             </div>
@@ -790,7 +820,7 @@ function App() {
               appointments={appointments}
               query={query}
               onOpenMedicalHistory={(pId) => setHistoryPatientId(pId)}
-              onOpenNewConsultation={(pt) => setConsultingPatient(pt)}
+              onOpenNewConsultation={handleStartConsultation}
               onOpenNewAppointment={() => openAppointmentDialog()}
               onStartAppointment={handleStartAppointment}
               notify={notify}
@@ -814,8 +844,10 @@ function App() {
             />
           )}
 
-          {active === 'Pharmacy' && currentUser.role === 'pharmacist' && (
+          {currentUser.role === 'pharmacist' && ['Dashboard', 'POS', 'Inventory', 'Purchase', 'Prescriptions', 'Stock movements', 'Excel import'].includes(active) && (
             <PharmacyPortal
+              section={active}
+              onNavigate={setActive}
               dashboard={pharmacyDashboard}
               currentUser={currentUser}
               medicines={medicines}
@@ -834,6 +866,8 @@ function App() {
               onOpenEditMedicine={(med) => { setEditingMedicine(med); setShowAddMedicine(true); }}
               onDeleteMedicine={handleDeleteMedicine}
               onFulfillPrescription={handleFulfillPrescription}
+              onDeliverPrescriptionItem={handleDeliverPrescriptionItem}
+              onRefresh={refreshData}
               notify={notify}
               theme={dashboardTheme}
               activeView={pharmacyView}
@@ -862,15 +896,14 @@ function App() {
           />}
 
           {(active === 'Appointments' || active === 'Incoming Appointments') && renderAppointmentsPage()}
-          {active === 'Patients' && renderPatientsPage()}
+          {active === 'Patients' && currentUser.role === 'doctor' && <PatientConsultationDirectory patients={assignedPatients} medicines={medicines} query={query} onSearchChange={setQuery} />}
+          {active === 'Patients' && currentUser.role !== 'doctor' && renderPatientsPage()}
           {active === 'Prescriptions' && renderPrescriptionsPage()}
-          {active === 'Reports' && currentUser.role === 'doctor' && <section className="panel data-panel"><div className="panel-heading"><div><span className="section-kicker">CLINICAL DOCUMENTS</span><h3>Medical reports <span className="count-badge">{medicalReports.filter((r) => `${r.patient_name} ${r.title} ${r.report_type}`.toLowerCase().includes(query.toLowerCase())).length}</span></h3></div></div><div className="table-scroll"><table><thead><tr><th>Report</th><th>Patient</th><th>Type</th><th>Recorded</th><th>Uploaded by</th></tr></thead><tbody>{medicalReports.filter((r) => `${r.patient_name} ${r.title} ${r.report_type}`.toLowerCase().includes(query.toLowerCase())).map((r) => <tr key={r.id}><td>{r.title}</td><td>{r.patient_name}</td><td>{r.report_type}</td><td>{new Date(r.recorded_at).toLocaleDateString()}</td><td>{r.uploaded_by}</td></tr>)}</tbody></table>{!medicalReports.length && <div className="empty-state">No reports are available for your assigned or consented patients.</div>}</div></section>}
           {active === 'Profile' && currentUser.role === 'doctor' && <section className="panel data-panel profile-settings"><div className="panel-heading"><div><span className="section-kicker">DOCTOR ACCOUNT</span><h3>Profile & settings</h3></div></div><dl><div><dt>Name</dt><dd>{currentUser.title}</dd></div><div><dt>Username</dt><dd>{currentUser.username}</dd></div><div><dt>Specialization</dt><dd>{currentUser.specialization || 'Not provided'}</dd></div><div><dt>Department</dt><dd>{currentUser.department || 'Not provided'}</dd></div><div><dt>Phone</dt><dd>{currentUser.phone || 'Not provided'}</dd></div><div><dt>Role</dt><dd>Doctor</dd></div></dl><div className="profile-actions"><button type="button" className="soft-button" onClick={refreshData}>Refresh clinical records</button><button type="button" className="cancel-button" onClick={handleLogout}>Sign out</button></div></section>}
 
           <footer className="page-footer">
             <span>© {new Date().getFullYear()} MediSync Health</span>
             <span><i /> Session active · Records available by role</span>
-            <span>Made for better care <span className="footer-heart">♥</span></span>
           </footer>
         </div>
       </main>
@@ -949,7 +982,7 @@ function App() {
         />
       )}
 
-      {hospitalRecord && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setHospitalRecord(null); }}><section className="appointment-modal modal-xl"><div className="modal-heading"><div><span className="section-kicker">AUTHORIZED HOSPITAL RECORD</span><h2>{hospitalRecord.patient?.name}</h2></div><button className="icon-button" aria-label="Close patient records" onClick={() => setHospitalRecord(null)}><Icon name="close" /></button></div><div className="record-summary"><span>{hospitalRecord.patient?.id} · {hospitalRecord.patient?.age} years · {hospitalRecord.patient?.gender}</span><span>Condition: {hospitalRecord.patient?.condition || '—'}</span><span>Blood group: {hospitalRecord.patient?.blood_group || '—'}</span></div><h3>Medical history</h3>{hospitalRecord.consultations?.length ? hospitalRecord.consultations.map((item) => <article className="history-card" key={item.id}><strong>{item.diagnosis}</strong><p>{item.formatted_date || item.consultation_date}</p><p>{item.symptoms}</p><p>{item.treatment}</p></article>) : <div className="empty-state">No consultation records are available.</div>}<h3>Prescriptions</h3>{hospitalRecord.prescriptions?.length ? hospitalRecord.prescriptions.map((item) => <article className="history-card" key={item.id}><strong>{item.prescription_number} · {item.status}</strong><p>{item.items?.map((line) => `${line.medicine_name} ${line.dosage} · ${line.frequency}`).join(' · ')}</p></article>) : <div className="empty-state">No prescriptions are available.</div>}<h3>Reports</h3>{hospitalRecord.reports?.length ? hospitalRecord.reports.map((item) => <p key={item.id}>{item.title} · {item.report_type} · {new Date(item.recorded_at).toLocaleDateString()}</p>) : <div className="empty-state">No medical reports are available.</div>}</section></div>}
+      {hospitalRecord && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setHospitalRecord(null); }}><section className="appointment-modal modal-xl"><div className="modal-heading"><div><span className="section-kicker">AUTHORIZED HOSPITAL RECORD</span><h2>{hospitalRecord.patient?.name}</h2></div><button className="icon-button" aria-label="Close patient records" onClick={() => setHospitalRecord(null)}><Icon name="close" /></button></div><div className="record-summary"><span>{hospitalRecord.patient?.id} · {hospitalRecord.patient?.age} years · {hospitalRecord.patient?.gender}</span><span>Condition: {hospitalRecord.patient?.condition || '—'}</span><span>Blood group: {hospitalRecord.patient?.blood_group || '—'}</span></div><h3>Medical history</h3>{hospitalRecord.consultations?.length ? hospitalRecord.consultations.map((item) => <article className="history-card" key={item.id}><strong>{item.diagnosis}</strong><p>{item.formatted_date || item.consultation_date}</p><p>{item.symptoms}</p><p>{item.treatment}</p></article>) : <div className="empty-state">No consultation records are available.</div>}<h3>Prescriptions</h3>{hospitalRecord.prescriptions?.length ? hospitalRecord.prescriptions.map((item) => <article className="history-card" key={item.id}><strong>{item.prescription_number} · {item.status}</strong><p>{item.items?.map((line) => `${line.medicine_name} ${line.dosage} · ${line.frequency}`).join(' · ')}</p></article>) : <div className="empty-state">No prescriptions are available.</div>}</section></div>}
 
       {assigningPatient && (
         <DoctorAssignmentModal
@@ -963,10 +996,11 @@ function App() {
       {historyPatientId && (
         <MedicalHistoryModal
           patientId={historyPatientId}
-          onClose={() => setHistoryPatientId(null)}
+          initialHistory={sessionPatientHistory}
+          onClose={handleCloseMedicalHistory}
           onStartConsultation={(pt) => {
             setHistoryPatientId(null);
-            setConsultingPatient(pt);
+            handleStartConsultation(pt);
           }}
         />
       )}
@@ -977,7 +1011,13 @@ function App() {
           medicines={medicines}
           appointment={appointmentWorkspace}
           patientHistory={appointmentHistory}
-          onClose={() => { setConsultingPatient(null); setAppointmentWorkspace(null); setAppointmentHistory(null); }}
+          sessionId={historyCareSession?.id}
+          onClose={() => {
+            const session = historyCareSession;
+            setConsultingPatient(null); setAppointmentWorkspace(null); setAppointmentHistory(null);
+            setHistoryCareSession(null); setSessionPatientHistory(null);
+            if (session) api.endPatientSession(session.id).catch(() => setApiError('Could not confirm patient session closure with the server.'));
+          }}
           onSave={handleSaveConsultation}
         />
       )}

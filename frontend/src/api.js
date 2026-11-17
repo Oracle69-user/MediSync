@@ -44,7 +44,9 @@ const parseResponse = async (response) => {
 };
 
 const request = async (path, method = 'GET', data) => {
-  const options = { method, headers: jsonHeaders(), ...(data === undefined ? {} : { body: JSON.stringify(data) }) };
+  const isFormData = typeof FormData !== 'undefined' && data instanceof FormData;
+  const requestHeaders = () => { const headers = jsonHeaders(); if (isFormData) delete headers['Content-Type']; return headers; };
+  const options = { method, headers: requestHeaders(), ...(data === undefined ? {} : { body: isFormData ? data : JSON.stringify(data) }) };
   let response = await fetch(`${API_BASE}${path}`, options);
   if (response.status === 401 && sessionStorage.getItem(REFRESH_KEY) && path !== '/auth/refresh/') {
     const refreshResponse = await fetch(`${API_BASE}/auth/refresh/`, {
@@ -55,7 +57,7 @@ const request = async (path, method = 'GET', data) => {
       const tokens = await refreshResponse.json();
       sessionStorage.setItem(ACCESS_KEY, tokens.access);
       if (tokens.refresh) sessionStorage.setItem(REFRESH_KEY, tokens.refresh);
-      response = await fetch(`${API_BASE}${path}`, { ...options, headers: jsonHeaders() });
+      response = await fetch(`${API_BASE}${path}`, { ...options, headers: requestHeaders() });
     }
   }
   return parseResponse(response);
@@ -87,10 +89,24 @@ export const api = {
   updateAppointmentStatus: (id, status) => request(`/appointments/${id}/status/`, 'PATCH', typeof status === 'string' ? { status } : status),
   updateAppointment: (id, data) => request(`/appointments/${id}/status/`, 'PATCH', data),
   getDoctorDashboard: () => request('/doctor/dashboard/'),
-  getDoctorReports: (params = {}) => request(`/doctor/reports/${query(params)}`),
   getAssignedPatients: (q = '') => request(`/doctor/assigned-patients/${query(q ? { q } : {})}`),
   getPatientHistory: (patientId) => request(`/doctor/patients/${encodeURIComponent(patientId)}/history/`),
+  startPatientSession: (patientId) => request(`/doctor/patients/${encodeURIComponent(patientId)}/sessions/`, 'POST', {}),
+  getPatientSessionState: (patientId) => request(`/doctor/patients/${encodeURIComponent(patientId)}/sessions/`),
+  getPatientSessionRecords: (patientId, sessionId) => request(`/doctor/patients/${encodeURIComponent(patientId)}/sessions/${sessionId}/records/`),
+  endPatientSession: (sessionId) => request(`/doctor/sessions/${sessionId}/end/`, 'POST', {}),
+  saveSessionPrescription: (data) => request('/doctor/prescriptions/', 'POST', data),
   createConsultation: (data) => request('/doctor/consultations/', 'POST', data),
+  getPatientSummary: async (patientId) => {
+    const result = await request('/records/summary/', 'POST', { patient_id: patientId });
+    return { ...(result.summary || {}), source_references: result.sources || result.summary?.source_references || [] };
+  },
+  openReportDocument: async (url) => {
+    const response = await fetch(`${API_BASE}${url}`, { headers: { ...(sessionStorage.getItem(ACCESS_KEY) ? { Authorization: `Bearer ${sessionStorage.getItem(ACCESS_KEY)}` } : {}) } });
+    if (!response.ok) throw new Error(`Could not open report (${response.status}).`);
+    const blob = await response.blob();
+    window.open(URL.createObjectURL(blob), '_blank', 'noopener,noreferrer');
+  },
   getPrescriptions: (params = {}) => request(`/doctor/prescriptions/${query(params)}`),
   getPharmacyDashboard: () => request('/pharmacy/dashboard/'),
   getPharmacyCommerce: () => request('/pharmacy/commerce/'),

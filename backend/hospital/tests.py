@@ -1,11 +1,16 @@
 from decimal import Decimal
 from datetime import timedelta
+from io import BytesIO
+import zipfile
 
 from django.contrib.auth.models import User
 from django.test import TestCase, Client
 from django.utils import timezone
 from django.db import connection
 from django.core.management import call_command
+from unittest.mock import patch
+from tempfile import TemporaryDirectory
+from django.core.files.uploadedfile import SimpleUploadedFile
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from .models import (
@@ -74,9 +79,13 @@ class HospitalSystemTests(TestCase):
         }, content_type='application/json', **self.auth(self.rec_token))
         self.assertEqual(registered.status_code, 201)
         self.assertEqual(registered.json()['assigned_doctor']['title'], self.doc.title)
+        self.assertTrue(Patient.objects.filter(patient_id=registered.json()['id'], hospital=self.hospital, assigned_doctor=self.doc).exists())
+        doctor_patients = self.client.get('/api/doctor/assigned-patients/', **self.auth(self.doc_token))
+        self.assertEqual(doctor_patients.status_code, 200)
+        self.assertTrue(any(item['id'] == registered.json()['id'] for item in doctor_patients.json()))
         created = self.client.post('/api/appointments/', {
             'patient_id': registered.json()['id'], 'doctor_id': self.doc.id,
-            'date': timezone.now().date().isoformat(), 'time': '10:00', 'reason': 'Follow-up'
+            'date': timezone.localdate().isoformat(), 'time': '10:00', 'reason': 'Follow-up'
         }, content_type='application/json', **self.auth(self.rec_token))
         self.assertEqual(created.status_code, 201)
         changed = self.client.patch(f"/api/appointments/{created.json()['id']}/status/", {'status': 'Cancelled'}, content_type='application/json', **self.auth(self.rec_token))
@@ -118,11 +127,135 @@ class HospitalSystemTests(TestCase):
         receptionist_list = self.client.get('/api/appointments/', **self.auth(self.rec_token))
         row = next(item for item in receptionist_list.json() if item['id'] == appt_id)
         self.assertEqual(row['status'], 'Completed')
+        self.client.post(f'/api/doctor/patients/{patient_id}/sessions/', {}, content_type='application/json', **self.auth(self.doc_token))
         self.assertEqual(len(self.client.get(f'/api/doctor/patients/{patient_id}/history/', **self.auth(self.doc_token)).json()['consultations']), 1)
 
+    def test_receptionist_responses_and_updates_exclude_clinical_fields(self):
+        self.patient.phone = '9749402295'
+        self.patient.allergies = 'Sensitive allergy detail'
+        self.patient.condition = 'Sensitive diagnosis'
+        self.patient.save()
+        appointment = Appointment.objects.create(
+            patient=self.patient, doctor=self.doc, date=timezone.localdate(), time='09:00 AM',
+            notes='Sensitive clinical appointment note',
+        )
+        listed = self.client.get('/api/patients/?q=9749402295', **self.auth(self.rec_token))
+        detail = self.client.get(f'/api/patients/{self.patient.patient_id}/', **self.auth(self.rec_token))
+        appointments = self.client.get('/api/appointments/', **self.auth(self.rec_token))
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual(listed.json()[0]['id'], self.patient.patient_id)
+        self.assertNotIn('allergies', listed.json()[0])
+        self.assertNotIn('allergies', detail.json())
+        self.assertNotIn('Sensitive diagnosis', str(listed.json()))
+        self.assertNotIn('Sensitive clinical appointment note', str(appointments.json()))
+        self.assertNotIn('notes', next(row for row in appointments.json() if row['id'] == appointment.id))
+        changed = self.client.patch(
+            f'/api/patients/{self.patient.patient_id}/', {'condition': 'Reception edit'},
+            content_type='application/json', **self.auth(self.rec_token),
+        )
+        self.assertEqual(changed.status_code, 200)
+        self.patient.refresh_from_db()
+        self.assertEqual(self.patient.condition, 'Sensitive diagnosis')
+
+    @patch('clinical.rag._post_json', return_value={'message': {'content': '{}'}})
+    def test_structured_summary_and_prescription_survive_completed_session(self, _ollama):
+        PatientCondition.objects.create(patient=self.patient, name='Hypertension', status='Active')
+        LabResult.objects.create(
+            patient=self.patient, analyte='HbA1c', value='7.1', unit='%',
+            reference_range='<5.7', flag='High', measured_at=timezone.now(),
+        )
+        summary_response = self.client.post(
+            '/api/records/summary/', {'patient_id': self.patient.patient_id},
+            content_type='application/json', **self.auth(self.doc_token),
+        )
+        self.assertEqual(summary_response.status_code, 200)
+        summary = summary_response.json()['summary']
+        self.assertTrue(summary['requires_doctor_review'])
+        self.assertTrue(any('HbA1c' in row['text'] for row in summary['important_lab_findings']))
+        self.assertTrue(summary['important_lab_findings'][0]['source_references'])
+
+        appointment = Appointment.objects.create(
+            patient=self.patient, doctor=self.doc, date=timezone.localdate(), time='09:00 AM', status='In Progress',
+            started_at=timezone.now(),
+        )
+        saved = self.client.post('/api/doctor/consultations/', {
+            'patient_id': self.patient.patient_id, 'appointment_id': appointment.id,
+            'diagnosis': 'Follow-up', 'prescriptions': [{'medicine_id': self.med_amox.id, 'duration': '7 days'}],
+        }, content_type='application/json', **self.auth(self.doc_token))
+        self.assertEqual(saved.status_code, 201)
+        item = PrescriptionItem.objects.get(prescription__patient=self.patient)
+        self.assertEqual(item.lifecycle_status, 'Active')
+        self.assertTrue(item.is_current if hasattr(item, 'is_current') else item.start_date <= timezone.localdate())
+        self.assertEqual(item.prescription.consultation_id, saved.json()['id'])
+        self.assertEqual(saved.json()['appointment']['status'], 'Completed')
+        self.assertEqual(PrescriptionItem.objects.get(pk=item.pk).prescription.consultation_id, saved.json()['id'])
+        other_user = User.objects.create_user('dr.followup', password='doctor-password-2')
+        other = UserProfile.objects.create(user=other_user, role='doctor', title='Dr. Follow-up')
+        self.hospital.doctors.add(other)
+        self.patient.consents.create(granted_to=other, purpose='Follow-up consultation')
+        other_token = str(RefreshToken.for_user(other_user).access_token)
+        next_history = self.client.get(
+            f'/api/doctor/patients/{self.patient.patient_id}/history/', **self.auth(other_token)
+        )
+        self.assertEqual(next_history.status_code, 200)
+        self.assertTrue(any(row['name'] == 'Amoxicillin' for row in next_history.json()['active_medications']))
+
+    @patch('clinical.views._index_legacy_consultations')
+    @patch('clinical.rag._post_json', return_value={'message': {'content': '{}'}})
+    def test_sugam_seed_reception_search_and_synthetic_marker(self, _ollama, _index):
+        call_command('seed_sugam_demo', apply=True, verbosity=0)
+        patient = Patient.objects.get(patient_id='PT-SUGAM-001')
+        self.assertTrue(patient.is_synthetic)
+        self.assertEqual(Patient.objects.filter(is_synthetic=True).count(), 1)
+        receptionist_search = self.client.get('/api/patients/?q=9749402295', **self.auth(self.rec_token))
+        self.assertEqual(receptionist_search.status_code, 200)
+        self.assertEqual(receptionist_search.json()[0]['id'], 'PT-SUGAM-001')
+        self.assertNotIn('condition', receptionist_search.json()[0])
+        assignment = self.client.post(
+            f'/api/patients/{patient.patient_id}/assign-doctor/', {'doctor_id': self.doc.id},
+            content_type='application/json', **self.auth(self.rec_token),
+        )
+        self.assertEqual(assignment.status_code, 200)
+        history = self.client.get(
+            f'/api/doctor/patients/{patient.patient_id}/history/', **self.auth(self.doc_token)
+        )
+        self.assertEqual(history.status_code, 200)
+        self.assertEqual(len(history.json()['active_medications']), 4)
+        summary_response = self.client.post(
+            '/api/records/summary/', {'patient_id': patient.patient_id},
+            content_type='application/json', **self.auth(self.doc_token),
+        )
+        self.assertEqual(summary_response.status_code, 200)
+        self.assertEqual(len(summary_response.json()['summary']['active_conditions']), 4)
+        self.assertTrue(summary_response.json()['summary']['is_synthetic'])
+
+    @patch('clinical.views.embed_texts', return_value=[[0.1, 0.2, 0.3]])
+    def test_uploaded_report_is_encrypted_and_doctor_authorized(self, _embed):
+        content = b'Clinical Note: Follow-up report for authorized doctor review.'
+        with TemporaryDirectory() as private_dir, patch.dict('os.environ', {'MEDISYNC_PRIVATE_DOCUMENTS_DIR': private_dir}):
+            uploaded = SimpleUploadedFile('follow-up.txt', content, content_type='text/plain')
+            ingested = self.client.post('/api/records/ingest/', {
+                'patient_id': self.patient.patient_id, 'record_date': timezone.localdate().isoformat(),
+                'document_type': 'Clinical note', 'file': uploaded,
+            }, **self.auth(self.doc_token))
+            self.assertEqual(ingested.status_code, 201, ingested.content)
+            report = MedicalReport.objects.get(id=ingested.json()['report_id'])
+            stored = open(f'{private_dir}/{report.storage_key}', 'rb').read()
+            self.assertNotIn(content, stored)
+            downloaded = self.client.get(f'/api/doctor/reports/{report.id}/document/', **self.auth(self.doc_token))
+            self.assertEqual(downloaded.status_code, 200)
+            self.assertEqual(downloaded.content, content)
+            other_user = User.objects.create_user('dr.noaccess', password='doctor-password-2')
+            UserProfile.objects.create(user=other_user, role='doctor', title='Dr. No Access')
+            other_token = str(RefreshToken.for_user(other_user).access_token)
+            denied = self.client.get(f'/api/doctor/reports/{report.id}/document/', **self.auth(other_token))
+            self.assertEqual(denied.status_code, 403)
+
     def test_consultation_history_and_encryption_at_rest(self):
+        session = self.client.post(f'/api/doctor/patients/{self.patient.patient_id}/sessions/', {}, content_type='application/json', **self.auth(self.doc_token))
+        self.assertEqual(session.status_code, 201)
         response = self.client.post('/api/doctor/consultations/', {
-            'patient_id': self.patient.patient_id, 'diagnosis': 'Bacterial bronchitis', 'symptoms': 'Cough and fever',
+            'patient_id': self.patient.patient_id, 'session_id': session.json()['id'], 'diagnosis': 'Bacterial bronchitis', 'symptoms': 'Cough and fever',
             'treatment': 'Rest and fluids', 'prescriptions': [{'medicine_id': self.med_amox.id, 'quantity': 14}]
         }, content_type='application/json', **self.auth(self.doc_token))
         self.assertEqual(response.status_code, 201)
@@ -154,6 +287,8 @@ class HospitalSystemTests(TestCase):
             'doctor_id': other.id, 'purpose': 'Referral'
         }, content_type='application/json', **self.auth(patient_token))
         self.assertEqual(grant.status_code, 201)
+        other_session = self.client.post(f'/api/doctor/patients/{self.patient.patient_id}/sessions/', {}, content_type='application/json', **self.auth(other_token))
+        self.assertEqual(other_session.status_code, 201)
         self.assertEqual(self.client.get(endpoint, **self.auth(other_token)).status_code, 200)
         revoked = self.client.delete(f"/api/patients/{self.patient.patient_id}/consents/{grant.json()['id']}/", **self.auth(patient_token))
         self.assertEqual(revoked.status_code, 200)
@@ -176,6 +311,7 @@ class HospitalSystemTests(TestCase):
         self.assertEqual(self.med_amox.stock, 115)
         self.assertTrue(StockTransaction.objects.filter(medicine=self.med_amox).exists())
 
+<<<<<<< HEAD
     def test_prescription_fulfillment_combines_duplicate_medicine_lines_and_tracks_batch_balances(self):
         today = timezone.localdate()
         first_batch = MedicineBatch.objects.create(
@@ -206,6 +342,70 @@ class HospitalSystemTests(TestCase):
         self.assertEqual((first_batch.quantity_on_hand, second_batch.quantity_on_hand), (0, 0))
         self.assertEqual(self.med_amox.stock, 87)
         self.assertEqual(list(StockTransaction.objects.filter(reference='Prescription RX-DUPLICATE-MED').values_list('balance_after', flat=True)), [95, 87])
+=======
+    def test_pharmacy_pos_sale_and_spreadsheet_import_are_persisted(self):
+        sold = self.client.post('/api/pharmacy/sales/', {
+            'payment_method': 'Cash',
+            'customer_name': 'Walk-in Customer',
+            'discount': '5.00',
+            'items': [{'medicine_id': self.med_amox.id, 'quantity': 2}],
+        }, content_type='application/json', **self.auth(self.pharma_token))
+        self.assertEqual(sold.status_code, 201, sold.content)
+        self.assertEqual(Decimal(str(sold.json()['subtotal'])), Decimal('25.00'))
+        self.assertEqual(Decimal(str(sold.json()['discount'])), Decimal('5.00'))
+        self.assertEqual(Decimal(str(sold.json()['total'])), Decimal('20.00'))
+        self.assertEqual(sold.json()['customer_name'], 'Walk-in Customer')
+        self.med_amox.refresh_from_db()
+        self.assertEqual(self.med_amox.stock, 98)
+        self.assertTrue(StockTransaction.objects.filter(medicine=self.med_amox, reference=sold.json()['reference']).exists())
+        dashboard = self.client.get('/api/pharmacy/dashboard/', **self.auth(self.pharma_token)).json()
+        self.assertEqual(dashboard['sales_today'], 1)
+        self.assertEqual(Decimal(str(dashboard['revenue_today'])), Decimal('20.00'))
+
+        imported = self.client.post('/api/pharmacy/import/', {'rows': [
+            {'name': 'Amoxicillin', 'stock': 10},
+            {'name': 'Imported Vitamin', 'category': 'General', 'stock': 20, 'unit_price': '3.50',
+             'expiry_date': (timezone.now().date() + timedelta(days=400)).isoformat()},
+        ]}, content_type='application/json', **self.auth(self.pharma_token))
+        self.assertEqual(imported.status_code, 200, imported.content)
+        self.assertEqual(imported.json()['updated'], 1)
+        self.assertEqual(imported.json()['created'], 1)
+        self.med_amox.refresh_from_db()
+        self.assertEqual(self.med_amox.stock, 108)
+        self.assertTrue(Medicine.objects.filter(name='Imported Vitamin', stock=20).exists())
+
+        purchase = self.client.post('/api/pharmacy/purchases/', {
+            'supplier': 'Northwind Medical',
+            'items': [{'medicine_id': self.med_amox.id, 'quantity': 12, 'unit_cost': '8.25'}],
+        }, content_type='application/json', **self.auth(self.pharma_token))
+        self.assertEqual(purchase.status_code, 201, purchase.content)
+        self.med_amox.refresh_from_db()
+        self.assertEqual(self.med_amox.stock, 120)
+        self.assertEqual(self.med_amox.unit_price, Decimal('12.50'))
+        self.assertTrue(StockTransaction.objects.filter(medicine=self.med_amox, reference=purchase.json()['reference']).exists())
+
+        workbook = BytesIO()
+        with zipfile.ZipFile(workbook, 'w') as archive:
+            archive.writestr('xl/workbook.xml', '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Inventory" sheetId="1" r:id="rId1"/></sheets></workbook>')
+            archive.writestr('xl/_rels/workbook.xml.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet1.xml" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"/></Relationships>')
+            archive.writestr('xl/worksheets/sheet1.xml', '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>name</t></is></c><c r="B1" t="inlineStr"><is><t>stock</t></is></c><c r="C1" t="inlineStr"><is><t>unit_price</t></is></c><c r="D1" t="inlineStr"><is><t>expiry_date</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>XLSX Medicine</t></is></c><c r="B2"><v>8</v></c><c r="C2"><v>4.25</v></c><c r="D2" t="inlineStr"><is><t>2027-12-31</t></is></c></row></sheetData></worksheet>')
+        upload = SimpleUploadedFile('inventory.xlsx', workbook.getvalue(), content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+        xlsx_import = self.client.post('/api/pharmacy/import/', {'file': upload}, **self.auth(self.pharma_token))
+        self.assertEqual(xlsx_import.status_code, 200, xlsx_import.content)
+        self.assertTrue(Medicine.objects.filter(name='XLSX Medicine', stock=8).exists())
+
+    def test_pharmacy_can_deliver_prescription_items_individually(self):
+        prescription = Prescription.objects.create(prescription_number='RX-DELIVER-1', patient=self.patient, doctor=self.doc)
+        first = PrescriptionItem.objects.create(prescription=prescription, medicine=self.med_amox, dosage='500 mg', frequency='Daily', duration='5 days', quantity_prescribed=5)
+        second_medicine = Medicine.objects.create(name='Cetirizine', category='Allergy', stock=20, min_threshold=2, unit_price=Decimal('3.00'), expiry_date=timezone.localdate() + timedelta(days=100))
+        PrescriptionItem.objects.create(prescription=prescription, medicine=second_medicine, dosage='10 mg', frequency='Daily', duration='5 days', quantity_prescribed=5)
+        response = self.client.post(f'/api/pharmacy/prescriptions/{prescription.id}/items/{first.id}/deliver/', {}, content_type='application/json', **self.auth(self.pharma_token))
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()['prescription']['status'], 'Partially Dispensed')
+        self.med_amox.refresh_from_db()
+        self.assertEqual(self.med_amox.stock, 95)
+        self.assertEqual(response.json()['item']['quantity_dispensed'], 5)
+>>>>>>> f36d15a28ca70833ffafd78f42143225d5ce1e64
 
     def test_demo_accounts_authenticate_and_open_role_scoped_dashboards(self):
         call_command('seed_demo_accounts', verbosity=0)
@@ -222,6 +422,10 @@ class HospitalSystemTests(TestCase):
         self.assertEqual(doctor_login.json()['user']['title'], 'Saroj Thapa')
         self.assertEqual(hospital_login.status_code, 200)
         self.assertEqual(receptionist_login.status_code, 200)
+        pharmacist_login = self.client.post('/api/auth/login/', {
+            'username': 'pharma.sam', 'password': 'test123', 'role': 'pharmacist'
+        }, content_type='application/json')
+        self.assertEqual(pharmacist_login.status_code, 200)
         self.assertEqual(hospital_login.json()['user']['title'], 'Suju Hospital')
         self.assertEqual(self.client.post('/api/auth/login/', {
             'username': 'suju', 'password': 'test123', 'role': 'doctor'
@@ -232,6 +436,7 @@ class HospitalSystemTests(TestCase):
         self.assertEqual(self.client.get('/api/doctor/dashboard/', **self.auth(doctor_token)).status_code, 200)
         self.assertEqual(self.client.get('/api/hospital/dashboard/', **self.auth(hospital_token)).status_code, 200)
         self.assertEqual(self.client.get('/api/reception/overview/', **self.auth(receptionist_token)).status_code, 200)
+        self.assertEqual(self.client.get('/api/pharmacy/dashboard/', **self.auth(pharmacist_login.json()['access'])).status_code, 200)
         profile_update = self.client.patch('/api/hospital/profile/', {
             'name': 'Suju General Hospital', 'address': 'Central Road', 'phone': '555-0100'
         }, content_type='application/json', **self.auth(hospital_token))

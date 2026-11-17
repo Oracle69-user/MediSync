@@ -60,6 +60,7 @@ class Patient(models.Model):
     blood_group = models.CharField(max_length=10, blank=True)
     emergency_contact = EncryptedTextField(blank=True)
     allergies = EncryptedTextField(blank=True)
+    is_synthetic = models.BooleanField(default=False, db_index=True)
     assigned_doctor = models.ForeignKey(
         UserProfile,
         null=True,
@@ -107,6 +108,7 @@ class Patient(models.Model):
             'lastVisit': last_visit_str,
             'assigned_doctor': self.assigned_doctor.to_dict() if self.assigned_doctor else None,
             'assigned_at': self.assigned_at.isoformat() if self.assigned_at else None,
+            'is_synthetic': self.is_synthetic,
             'created_at': self.created_at.isoformat() if self.created_at else None,
         }
 
@@ -122,6 +124,7 @@ class DoctorAssignment(models.Model):
     def to_dict(self):
         return {
             'id': self.id,
+            'is_synthetic': self.patient.is_synthetic,
             'patient_id': self.patient.patient_id,
             'patient_name': self.patient.name,
             'doctor': self.doctor.to_dict(),
@@ -152,6 +155,7 @@ class Appointment(models.Model):
     status = models.CharField(max_length=30, choices=STATUS_CHOICES, default='Scheduled')
     priority = models.CharField(max_length=10, choices=PRIORITY_CHOICES, default='Normal')
     notes = models.TextField(blank=True)
+    started_at = models.DateTimeField(null=True, blank=True)
     completed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -163,6 +167,7 @@ class Appointment(models.Model):
     def to_dict(self):
         return {
             'id': self.id,
+            'is_synthetic': self.patient.is_synthetic,
             'appointment_id': self.appointment_code,
             'patient': self.patient.name,
             'patient_id': self.patient.patient_id,
@@ -178,8 +183,31 @@ class Appointment(models.Model):
             'status': self.status,
             'priority': self.priority,
             'notes': self.notes,
+            'started_at': self.started_at.isoformat() if self.started_at else None,
             'completed_at': self.completed_at.isoformat() if self.completed_at else None,
             'created_at': self.created_at.isoformat(),
+        }
+
+
+class PatientCareSession(models.Model):
+    patient = models.ForeignKey(Patient, on_delete=models.CASCADE, related_name='care_sessions')
+    doctor = models.ForeignKey(UserProfile, on_delete=models.CASCADE, related_name='care_sessions')
+    started_at = models.DateTimeField(auto_now_add=True)
+    ended_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(
+            fields=['patient', 'doctor'], condition=models.Q(ended_at__isnull=True),
+            name='uniq_open_care_session_patient_doctor',
+        )]
+
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'patient_id': self.patient.patient_id,
+            'doctor_id': self.doctor_id,
+            'started_at': self.started_at.isoformat(),
+            'ended_at': self.ended_at.isoformat() if self.ended_at else None,
         }
 
 
@@ -198,6 +226,7 @@ class Consultation(models.Model):
     def to_dict(self):
         return {
             'id': self.id,
+            'is_synthetic': self.patient.is_synthetic,
             'patient_id': self.patient.patient_id,
             'patient_name': self.patient.name,
             'doctor': self.doctor.title,
@@ -285,6 +314,7 @@ class StockTransaction(models.Model):
     TRANSACTION_TYPES = [
         ('RESTOCK', 'Stock Addition / Restock'),
         ('DISPENSED', 'Prescription Dispensed'),
+        ('SALE', 'Point of Sale'),
         ('ADJUSTMENT', 'Inventory Adjustment'),
         ('EXPIRED_REMOVAL', 'Expired Stock Removal'),
     ]
@@ -335,12 +365,14 @@ class Prescription(models.Model):
     def to_dict(self):
         return {
             'id': self.id,
+            'is_synthetic': self.patient.is_synthetic,
             'prescription_number': self.prescription_number,
             'patient_id': self.patient.patient_id,
             'patient_name': self.patient.name,
             'patient_initials': self.patient.initials,
             'patient_tone': self.patient.tone,
             'doctor_name': self.doctor.title,
+            'doctor_id': self.doctor_id,
             'doctor_specialization': self.doctor.specialization,
             'consultation_id': self.consultation.id if self.consultation else None,
             'status': self.status,
@@ -354,6 +386,13 @@ class Prescription(models.Model):
 
 
 class PrescriptionItem(models.Model):
+    LIFECYCLE_CHOICES = [
+        ('Active', 'Active'),
+        ('Discontinued', 'Discontinued'),
+        ('Expired', 'Expired'),
+        ('Historical', 'Historical'),
+    ]
+
     prescription = models.ForeignKey(Prescription, on_delete=models.CASCADE, related_name='items')
     medicine = models.ForeignKey(Medicine, on_delete=models.PROTECT, related_name='prescription_items')
     dosage = models.CharField(max_length=100) # e.g. "500mg"
@@ -362,6 +401,9 @@ class PrescriptionItem(models.Model):
     quantity_prescribed = models.PositiveIntegerField(default=1)
     quantity_dispensed = models.PositiveIntegerField(default=0)
     instructions = models.TextField(blank=True)
+    lifecycle_status = models.CharField(max_length=20, choices=LIFECYCLE_CHOICES, default='Historical')
+    start_date = models.DateField(null=True, blank=True)
+    end_date = models.DateField(null=True, blank=True)
 
     class Meta:
         constraints = [
@@ -370,19 +412,28 @@ class PrescriptionItem(models.Model):
         ]
 
     def to_dict(self):
+        from django.utils import timezone
+        lifecycle = self.lifecycle_status
+        if lifecycle == 'Active' and self.end_date and self.end_date < timezone.localdate():
+            lifecycle = 'Expired'
         return {
             'id': self.id,
+            'is_synthetic': self.prescription.patient.is_synthetic,
             'medicine_id': self.medicine.id,
             'medicine_name': self.medicine.name,
             'medicine_category': self.medicine.category,
             'dosage': self.dosage,
             'frequency': self.frequency,
             'duration': self.duration,
+            'lifecycle_status': lifecycle,
+            'start_date': self.start_date.isoformat() if self.start_date else None,
+            'end_date': self.end_date.isoformat() if self.end_date else None,
+            'is_current': lifecycle == 'Active' and (self.start_date is None or self.start_date <= timezone.localdate()),
             'quantity_prescribed': self.quantity_prescribed,
             'quantity_dispensed': self.quantity_dispensed,
             'instructions': self.instructions,
             'current_stock': self.medicine.stock,
-            'is_available': self.medicine.stock >= self.quantity_prescribed,
+            'is_available': self.medicine.stock >= max(0, self.quantity_prescribed - self.quantity_dispensed),
         }
 
 
@@ -435,6 +486,46 @@ class MedicalReport(models.Model):
     report_type = models.CharField(max_length=80)
     storage_key = models.CharField(max_length=500)
     recorded_at = models.DateTimeField(default=timezone.now)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class PatientCondition(models.Model):
+    STATUS_CHOICES = [('Active', 'Active'), ('Resolved', 'Resolved'), ('Historical', 'Historical')]
+
+    patient = models.ForeignKey(Patient, on_delete=models.CASCADE, related_name='documented_conditions')
+    name = EncryptedTextField()
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='Active')
+    recorded_at = models.DateTimeField(default=timezone.now, db_index=True)
+    notes = EncryptedTextField(blank=True)
+    source_ref = models.CharField(max_length=100, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class PatientAllergy(models.Model):
+    STATUS_CHOICES = [('Active', 'Active'), ('Resolved', 'Resolved'), ('Unknown', 'Unknown')]
+    SEVERITY_CHOICES = [('Unknown', 'Unknown'), ('Mild', 'Mild'), ('Moderate', 'Moderate'), ('Severe', 'Severe')]
+
+    patient = models.ForeignKey(Patient, on_delete=models.CASCADE, related_name='documented_allergies')
+    substance = EncryptedTextField()
+    reaction = EncryptedTextField(blank=True)
+    severity = models.CharField(max_length=20, choices=SEVERITY_CHOICES, default='Unknown')
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='Active')
+    recorded_at = models.DateTimeField(default=timezone.now, db_index=True)
+    source_ref = models.CharField(max_length=100, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class LabResult(models.Model):
+    FLAG_CHOICES = [('Unknown', 'Unknown'), ('Normal', 'Normal'), ('High', 'High'), ('Low', 'Low'), ('Abnormal', 'Abnormal')]
+
+    patient = models.ForeignKey(Patient, on_delete=models.CASCADE, related_name='lab_results')
+    analyte = EncryptedTextField()
+    value = EncryptedTextField()
+    unit = EncryptedTextField(blank=True)
+    reference_range = EncryptedTextField(blank=True)
+    flag = models.CharField(max_length=20, choices=FLAG_CHOICES, default='Unknown')
+    measured_at = models.DateTimeField(db_index=True)
+    source_ref = models.CharField(max_length=100, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
 

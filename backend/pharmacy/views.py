@@ -13,6 +13,10 @@ Implements:
 import secrets
 import csv
 import io
+import posixpath
+import re
+import zipfile
+import xml.etree.ElementTree as ET
 from datetime import datetime
 from django.http import HttpResponse
 from decimal import Decimal
@@ -104,7 +108,7 @@ def _trigger_stock_alerts(medicine):
 # ─────────────────────────────────────────────────────────────────────────────
 
 def pharmacy_dashboard(request):
-    today = timezone.now().date()
+    today = timezone.localdate()
     all_medicines = Medicine.objects.all()
 
     total_medicines = all_medicines.count()
@@ -129,6 +133,17 @@ def pharmacy_dashboard(request):
     warning_alerts = active_alerts.filter(severity='WARNING').count()
 
     recent_transactions = StockTransaction.objects.select_related('medicine', 'user').order_by('-created_at')[:8]
+    sales_today = MedicineOrder.objects.filter(created_at__date=today, status__in=['Paid', 'Fulfilled'])
+    revenue_today = sales_today.aggregate(total=Sum('total'))['total'] or Decimal('0.00')
+    sales_count = sales_today.count()
+    recent_sales = list(sales_today.select_related('cashier', 'patient').order_by('-created_at')[:8])
+    sales_by_category = list(MedicineOrderItem.objects.filter(order__created_at__date=today, order__status__in=['Paid', 'Fulfilled'])
+                             .values('medicine__category').annotate(units=Sum('quantity')).order_by('-units')[:6])
+    week_sales = []
+    for offset in range(6, -1, -1):
+        day = today - timedelta(days=offset)
+        total = MedicineOrder.objects.filter(created_at__date=day, status__in=['Paid', 'Fulfilled']).aggregate(total=Sum('total'))['total'] or Decimal('0.00')
+        week_sales.append({'date': day.isoformat(), 'revenue': float(total)})
 
     return json_response({
         'total_medicines': total_medicines,
@@ -143,6 +158,14 @@ def pharmacy_dashboard(request):
         'critical_alerts': critical_alerts,
         'warning_alerts': warning_alerts,
         'recent_transactions': [t.to_dict() for t in recent_transactions],
+        'revenue_today': float(revenue_today), 'sales_today': sales_count,
+        'average_bill': float(revenue_today / sales_count) if sales_count else 0,
+        'recent_sales': [{'id': sale.id, 'reference': sale.bill_number, 'total': float(sale.total),
+                          'payment_method': sale.payment_method, 'cashier': sale.cashier.title if sale.cashier else '',
+                          'created_at': sale.created_at.strftime('%I:%M %p'),
+                          'items': [{'name': row.medicine.name, 'quantity': row.quantity} for row in sale.items.select_related('medicine')]} for sale in recent_sales],
+        'sales_by_category': [{'category': row['medicine__category'], 'units': row['units']} for row in sales_by_category],
+        'weekly_revenue': week_sales,
     })
 
 
@@ -302,6 +325,279 @@ def pharmacy_checkout(request):
 # ─────────────────────────────────────────────────────────────────────────────
 
 @csrf_exempt
+def pharmacy_sales(request):
+    if request.method == 'GET':
+        orders = MedicineOrder.objects.select_related('cashier', 'patient').prefetch_related('items__medicine').filter(status__in=['Paid', 'Fulfilled']).order_by('-created_at')[:100]
+        return json_response([{'id': order.id, 'reference': order.bill_number, 'subtotal': float(order.subtotal),
+                               'discount': float(order.discount), 'total': float(order.total),
+                               'customer_name': order.customer_name or (order.patient.name if order.patient_id else ''),
+                               'payment_method': order.payment_method, 'cashier': order.cashier.title if order.cashier else '',
+                               'created_at': order.created_at.isoformat(),
+                               'items': [{'medicine_id': row.medicine_id, 'name': row.medicine.name,
+                                          'quantity': row.quantity, 'unit_price': float(row.unit_price)} for row in order.items.all()]}
+                              for order in orders])
+    if request.method != 'POST':
+        return HttpResponseNotAllowed(['GET', 'POST'])
+    user = get_request_user(request)
+    data = parse_body(request)
+    rows = data.get('items') or []
+    if not rows:
+        return json_response({'error': 'Add at least one item to the sale.'}, status=400)
+    try:
+        payment_method = str(data.get('payment_method') or 'Cash').strip()[:30]
+        customer_name = str(data.get('customer_name') or '').strip()[:150]
+        discount = Decimal(str(data.get('discount') or '0')).quantize(Decimal('0.01'))
+        with transaction.atomic():
+            resolved = []
+            quantities_by_id = {}
+            for row in rows:
+                quantity = int(row.get('quantity', 0))
+                if quantity <= 0:
+                    return json_response({'error': 'Sale quantities must be positive whole numbers.'}, status=400)
+                medicine = Medicine.objects.select_for_update().filter(id=row.get('medicine_id')).first()
+                if medicine is None:
+                    return json_response({'error': 'A selected medicine no longer exists.'}, status=400)
+                resolved.append((medicine, quantity))
+                quantities_by_id[medicine.id] = quantities_by_id.get(medicine.id, 0) + quantity
+            for medicine, quantity in resolved:
+                if medicine.is_expired or medicine.stock < quantities_by_id[medicine.id]:
+                    return json_response({'error': f'Insufficient or expired stock for {medicine.name}.'}, status=400)
+            subtotal = sum((medicine.unit_price * quantity for medicine, quantity in resolved), Decimal('0.00')).quantize(Decimal('0.01'))
+            if discount < 0 or discount > subtotal:
+                return json_response({'error': 'Discount must be between zero and the sale subtotal.'}, status=400)
+            pharmacy = Pharmacy.objects.filter(is_active=True).first()
+            if not pharmacy:
+                return json_response({'error': 'No active pharmacy configured.'}, status=400)
+            sale = MedicineOrder.objects.create(bill_number=f"POS-{timezone.now():%y%m%d}-{secrets.token_hex(3).upper()}",
+                                                pharmacy=pharmacy, status='Paid', payment_method=payment_method,
+                                                customer_name=customer_name, subtotal=subtotal, discount=discount,
+                                                total=subtotal - discount, cashier=user)
+            for medicine, quantity in resolved:
+                medicine.stock -= quantity
+                medicine.save(update_fields=['stock', 'updated_at'])
+                MedicineOrderItem.objects.create(order=sale, medicine=medicine, quantity=quantity, unit_price=medicine.unit_price)
+                StockTransaction.objects.create(medicine=medicine, transaction_type='SALE', quantity_changed=-quantity,
+                                                balance_after=medicine.stock, reference=sale.bill_number, user=user, notes='Point of sale')
+        return json_response({'id': sale.id, 'reference': sale.bill_number, 'subtotal': float(sale.subtotal),
+                              'discount': float(sale.discount), 'total': float(sale.total),
+                              'customer_name': sale.customer_name, 'payment_method': payment_method,
+                              'cashier': user.title, 'created_at': sale.created_at.isoformat(),
+                              'items': [{'name': row.medicine.name, 'quantity': row.quantity,
+                                         'unit_price': float(row.unit_price)} for row in sale.items.select_related('medicine')]}, status=201)
+    except (TypeError, ValueError, AttributeError, ArithmeticError):
+        return json_response({'error': 'Sale items must include a medicine and a whole-number quantity.'}, status=400)
+
+
+def _spreadsheet_rows(upload):
+    """Read a CSV or the first worksheet of an XLSX using only the standard library."""
+    filename = str(getattr(upload, 'name', '')).lower()
+    raw = upload.read()
+    if len(raw) > 10 * 1024 * 1024:
+        raise ValueError('Spreadsheet must be smaller than 10 MB.')
+    if filename.endswith('.csv'):
+        text = raw.decode('utf-8-sig')
+        return list(csv.DictReader(io.StringIO(text)))
+    if not filename.endswith('.xlsx'):
+        raise ValueError('Choose an .xlsx or .csv spreadsheet.')
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            if sum(info.file_size for info in archive.infolist()) > 50 * 1024 * 1024:
+                raise ValueError('Uncompressed spreadsheet is too large.')
+            ns = {'main': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main',
+                  'rel': 'http://schemas.openxmlformats.org/officeDocument/2006/relationships',
+                  'pkg': 'http://schemas.openxmlformats.org/package/2006/relationships'}
+            shared = []
+            if 'xl/sharedStrings.xml' in archive.namelist():
+                root = ET.fromstring(archive.read('xl/sharedStrings.xml'))
+                shared = [''.join(node.text or '' for node in item.findall('.//main:t', ns))
+                          for item in root.findall('main:si', ns)]
+            workbook = ET.fromstring(archive.read('xl/workbook.xml'))
+            first_sheet = workbook.find('main:sheets/main:sheet', ns)
+            if first_sheet is None:
+                raise ValueError('Workbook does not contain a worksheet.')
+            relation_id = first_sheet.attrib.get(f"{{{ns['rel']}}}id")
+            rels = ET.fromstring(archive.read('xl/_rels/workbook.xml.rels'))
+            relation = next((item for item in rels.findall('pkg:Relationship', ns)
+                             if item.attrib.get('Id') == relation_id), None)
+            if relation is None:
+                raise ValueError('Workbook worksheet reference is invalid.')
+            worksheet_path = posixpath.normpath(posixpath.join('xl', relation.attrib['Target'])).lstrip('/')
+            sheet = ET.fromstring(archive.read(worksheet_path))
+            matrix = []
+            for row_node in sheet.findall('.//main:sheetData/main:row', ns):
+                values = []
+                for cell in row_node.findall('main:c', ns):
+                    reference = cell.attrib.get('r', '')
+                    letters = re.match(r'[A-Z]+', reference)
+                    column = 0
+                    if letters:
+                        for char in letters.group(0):
+                            column = column * 26 + ord(char) - 64
+                        column -= 1
+                    while len(values) <= column:
+                        values.append('')
+                    cell_type = cell.attrib.get('t')
+                    value_node = cell.find('main:v', ns)
+                    if cell_type == 'inlineStr':
+                        value = ''.join(node.text or '' for node in cell.findall('.//main:t', ns))
+                    elif value_node is None:
+                        value = ''
+                    elif cell_type == 's':
+                        value = shared[int(value_node.text)]
+                    else:
+                        value = value_node.text or ''
+                    values[column] = value
+                matrix.append(values)
+    except (KeyError, zipfile.BadZipFile, ET.ParseError, IndexError) as exc:
+        raise ValueError('This spreadsheet could not be read. Save it as a valid .xlsx file and retry.') from exc
+    if not matrix:
+        return []
+    headers = [str(value).strip() for value in matrix[0]]
+    normalized = []
+    for values in matrix[1:]:
+        row = {headers[index]: values[index] if index < len(values) else ''
+               for index in range(len(headers)) if headers[index]}
+        normalized.append(row)
+    return normalized
+
+
+@csrf_exempt
+def pharmacy_bulk_import(request):
+    if request.method != 'POST':
+        return HttpResponseNotAllowed(['POST'])
+    user = get_request_user(request)
+    data = parse_body(request)
+    uploaded_file = data.get('file') if isinstance(data, dict) else None
+    try:
+        rows = _spreadsheet_rows(uploaded_file) if uploaded_file else (data.get('rows') or [])
+    except (UnicodeDecodeError, ValueError) as exc:
+        return json_response({'error': str(exc)}, status=400)
+    if rows and isinstance(rows[0], dict):
+        normalized_rows = []
+        for row in rows:
+            normalized = {str(key).strip().lower().replace(' ', '_').replace('-', '_'): value
+                          for key, value in row.items()}
+            for alias in ('medicine_name', 'medicinename', 'medicine'):
+                if 'name' not in normalized and alias in normalized:
+                    normalized['name'] = normalized[alias]
+            for alias, field in (('dosageform', 'dosage_form'), ('minthreshold', 'min_threshold'),
+                                 ('unitprice', 'unit_price'), ('expirydate', 'expiry_date'),
+                                 ('batchnumber', 'batch_number')):
+                if field not in normalized and alias in normalized:
+                    normalized[field] = normalized[alias]
+            if 'stock' not in normalized and 'quantity' in normalized:
+                normalized['stock'] = normalized['quantity']
+            expiry = normalized.get('expiry_date')
+            try:
+                excel_day = float(expiry)
+                if excel_day > 20000:
+                    normalized['expiry_date'] = (datetime(1899, 12, 30) + timedelta(days=excel_day)).date().isoformat()
+            except (TypeError, ValueError):
+                pass
+            for count_field in ('stock', 'min_threshold'):
+                value = normalized.get(count_field)
+                if value not in (None, ''):
+                    try:
+                        normalized[count_field] = int(float(value))
+                    except (TypeError, ValueError):
+                        pass
+            normalized_rows.append(normalized)
+        rows = normalized_rows
+    if not rows or len(rows) > 1000:
+        return json_response({'error': 'Import between 1 and 1000 spreadsheet rows.'}, status=400)
+    created = updated = 0
+    errors = []
+    with transaction.atomic():
+        for index, row in enumerate(rows, start=2):
+            name = str(row.get('name') or '').strip()
+            try:
+                if not name:
+                    raise ValueError('Medicine name is required')
+                stock = int(row.get('stock', 0) or 0)
+                if stock < 0:
+                    raise ValueError('Stock cannot be negative')
+                existing = Medicine.objects.filter(name__iexact=name).first()
+                if existing:
+                    old_stock = existing.stock
+                    existing.stock += stock
+                    for field in ('category', 'strength', 'dosage_form', 'supplier', 'batch_number', 'expiry_date', 'min_threshold', 'unit_price'):
+                        if row.get(field) not in (None, ''):
+                            setattr(existing, field, row[field])
+                    existing.save()
+                    updated += 1
+                    delta = stock
+                else:
+                    payload = dict(row)
+                    payload['name'] = name
+                    payload['stock'] = stock
+                    payload.setdefault('category', 'General')
+                    payload.setdefault('expiry_date', (timezone.localdate() + timedelta(days=365)).isoformat())
+                    serializer = MedicineSerializer(data=payload)
+                    if not serializer.is_valid():
+                        raise ValueError(str(serializer.errors))
+                    existing = serializer.save()
+                    updated_stock = stock
+                    created += 1
+                    delta = updated_stock
+                if delta > 0:
+                    StockTransaction.objects.create(medicine=existing, transaction_type='RESTOCK', quantity_changed=delta,
+                                                    balance_after=existing.stock, reference='Spreadsheet import', user=user,
+                                                    notes='Imported from spreadsheet')
+            except (TypeError, ValueError) as exc:
+                errors.append({'row': index, 'name': name, 'error': str(exc)})
+    return json_response({'created': created, 'updated': updated, 'errors': errors}, status=200 if not errors else 207)
+
+
+@csrf_exempt
+def pharmacy_purchases(request):
+    if request.method == 'GET':
+        purchases = MedicinePurchase.objects.select_related('created_by').prefetch_related('items__medicine').order_by('-created_at')[:100]
+        return json_response([{'id': purchase.id, 'reference': purchase.reference, 'supplier': purchase.supplier,
+                               'total': float(sum((item.quantity * item.unit_cost for item in purchase.items.all()), Decimal('0.00'))),
+                               'status': purchase.status, 'created_at': purchase.created_at.isoformat(),
+                               'received_at': purchase.received_at.isoformat() if purchase.received_at else None,
+                               'items': [{'medicine_id': item.medicine_id, 'name': item.medicine.name,
+                                          'quantity': item.quantity, 'unit_cost': float(item.unit_cost)}
+                                         for item in purchase.items.all()]} for purchase in purchases])
+    if request.method != 'POST':
+        return HttpResponseNotAllowed(['GET', 'POST'])
+    user = get_request_user(request)
+    data = parse_body(request)
+    supplier = str(data.get('supplier') or '').strip()
+    rows = data.get('items') or []
+    if not supplier or not rows:
+        return json_response({'error': 'Supplier and at least one purchase item are required.'}, status=400)
+    try:
+        with transaction.atomic():
+            pharmacy, _ = Pharmacy.objects.get_or_create(license_number='MEDISYNC-MAIN', defaults={'name': 'MediSync Main Pharmacy'})
+            purchase = MedicinePurchase.objects.create(
+                pharmacy=pharmacy, created_by=user,
+                reference=f"PO-{timezone.now():%y%m%d}-{secrets.token_hex(3).upper()}",
+                supplier=supplier, status='Received', received_at=timezone.now(),
+            )
+            for row in rows:
+                quantity = int(row.get('quantity', 0))
+                cost = Decimal(str(row.get('unit_cost', 0)))
+                medicine = Medicine.objects.select_for_update().filter(id=row.get('medicine_id')).first()
+                if not medicine or quantity <= 0 or cost < 0:
+                    raise ValueError('Each purchase line needs a medicine, positive quantity, and nonnegative unit cost.')
+                medicine.stock += quantity
+                medicine.supplier = supplier
+                medicine.save(update_fields=['stock', 'supplier', 'updated_at'])
+                MedicinePurchaseItem.objects.create(purchase=purchase, medicine=medicine, quantity=quantity, unit_cost=cost)
+                StockTransaction.objects.create(medicine=medicine, transaction_type='RESTOCK', quantity_changed=quantity,
+                                                balance_after=medicine.stock, reference=purchase.reference, user=user,
+                                                notes=f'Received purchase from {supplier}')
+        return json_response({'id': purchase.id, 'reference': purchase.reference, 'supplier': supplier,
+                              'status': purchase.status,
+                              'total': float(sum((item.quantity * item.unit_cost for item in purchase.items.all()), Decimal('0.00'))),
+                              'items': [{'name': item.medicine.name, 'quantity': item.quantity,
+                                         'unit_cost': float(item.unit_cost)} for item in purchase.items.select_related('medicine')]}, status=201)
+    except (TypeError, ValueError, ArithmeticError) as exc:
+        return json_response({'error': str(exc) or 'Invalid purchase details.'}, status=400)
+
+
+@csrf_exempt
 def medicines_list_create(request):
     if request.method == 'GET':
         q = request.GET.get('q', '').strip()
@@ -320,7 +616,7 @@ def medicines_list_create(request):
         if category and category != 'All':
             qs = qs.filter(category=category)
 
-        today = timezone.now().date()
+        today = timezone.localdate()
         if status == 'low':
             qs = qs.filter(stock__gt=0, stock__lte=F('min_threshold'), expiry_date__gte=today)
         elif status == 'expired':

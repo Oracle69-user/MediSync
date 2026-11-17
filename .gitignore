@@ -5,6 +5,9 @@ __pycache__/
 *.so
 .Python
 backend/venv/
+backend/training/.venv/
+backend/training/output/
+backend/private_medical_records/
 backend/db.sqlite3
 *.sqlite3
 

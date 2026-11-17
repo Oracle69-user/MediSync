@@ -14,6 +14,12 @@ from hospital.models import (
 class Command(BaseCommand):
     help = 'Seeds initial realistic healthcare management system database records'
 
+    def add_arguments(self, parser):
+        parser.add_argument(
+            '--legacy-demo-patients', action='store_true',
+            help='Also create the older six-patient synthetic fixture set. Omit for the single-patient demo workflow.',
+        )
+
     def handle(self, *args, **options):
         seed_password = os.environ.get('MEDISYNC_SEED_PASSWORD')
         if not seed_password or len(seed_password) < 12:
@@ -229,7 +235,15 @@ class Command(BaseCommand):
                     notes='Opening warehouse balance'
                 )
 
-        # 3. Seed Patients
+        # By default, seed only staff and the pharmacy catalog. The older
+        # multi-patient fixture set remains opt-in for backward compatibility.
+        if not options.get('legacy_demo_patients'):
+            self._seed_suppliers_batches_alerts(medicines, sam, today)
+            self.stdout.write(self.style.SUCCESS('Catalog and staff seeded; no legacy synthetic patients were created.'))
+            self.stdout.write('Run seed_sugam_demo --apply to create the single Sugam synthetic patient.')
+            return
+
+        # 3. Legacy synthetic patients (explicit opt-in only).
         patients_data = [
             {
                 'patient_id': 'PT-2081',
@@ -331,6 +345,7 @@ class Command(BaseCommand):
 
         patients = {}
         for p in patients_data:
+            p['is_synthetic'] = True
             doc = p.pop('doctor')
             patient, created = Patient.objects.update_or_create(
                 patient_id=p['patient_id'],

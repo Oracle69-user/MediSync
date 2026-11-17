@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Icon, Status, EmptyState } from './common';
 import { StockImport } from './StockImport';
 
@@ -78,7 +78,7 @@ export function PharmacyPortal({
     } catch (err) {
       notify(err.message || 'Dispensing failed');
     } finally {
-      setFulfillingId(null);
+      setDeliveringItemId(null);
     }
   };
 
@@ -141,7 +141,7 @@ export function PharmacyPortal({
           <h3>Pharmacy overview</h3>
           <p>Manage stock, monitor expiry, fulfill prescriptions, and track inventory in real time.</p>
         </div>
-        <span className="availability"><i /> Pharmacy open</span>
+        <span className="availability"><i /> Live inventory</span>
       </section>
 
       {/* Stats Row */}
@@ -149,25 +149,25 @@ export function PharmacyPortal({
         <article className="stat-card">
           <div className="stat-top">
             <span className="stat-icon mint"><Icon name="pill" /></span>
-            <span className="trend">Warehouse</span>
+            <span className="trend">Today</span>
           </div>
-          <div className="stat-number">{dashboard?.available_stock ?? 0}</div>
-          <div className="stat-label">Total units in stock <span>({dashboard?.total_medicines ?? medicines.length} medicines)</span></div>
+          <div className="stat-number">Rs. {Number(dashboard?.revenue_today || 0).toFixed(0)}</div>
+          <div className="stat-label">Revenue</div>
         </article>
 
         <article className="stat-card">
           <div className="stat-top">
             <span className="stat-icon peach"><Icon name="pulse" /></span>
-            <span className="warning-note">Attention</span>
+            <span className="warning-note">Bills</span>
           </div>
-          <div className="stat-number">{String(dashboard?.low_stock_count ?? 0).padStart(2, '0')}</div>
-          <div className="stat-label">Low stock items <span>below threshold</span></div>
+          <div className="stat-number">{dashboard?.sales_today ?? 0}</div>
+          <div className="stat-label">Today sales <span>completed bills</span></div>
         </article>
 
         <article className="stat-card">
           <div className="stat-top">
             <span className="stat-icon sky"><Icon name="file" /></span>
-            <span className="stat-note">Orders</span>
+            <span className="stat-note">Average</span>
           </div>
           <div className="stat-number">{String(pendingRxCount).padStart(2, '0')}</div>
           <div className="stat-label">Pending prescriptions <span>awaiting dispensing</span></div>
@@ -378,6 +378,7 @@ export function PharmacyPortal({
             </div>
           </div>
 
+          {deliveryError && <p role="alert" className="ims-error">{deliveryError}</p>}
           <div className="history-timeline" style={{ marginTop: 14 }}>
             {filteredRx.length ? filteredRx.map(p => {
               const isPending = p.status === 'Pending';
