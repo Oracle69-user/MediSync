@@ -46,25 +46,37 @@ def auth_login(request):
     data = parse_body(request)
     role = data.get('role')
     username = data.get('username')
+    password = data.get('password')
 
-    profile = None
-    if username:
+    user = None
+    if username and password:
+        from django.contrib.auth import authenticate
+        user = authenticate(username=username, password=password)
+        if not user:
+            u = User.objects.filter(username=username).first()
+            if u and u.check_password(password):
+                user = u
+            else:
+                return json_response({'error': 'Invalid username or password.'}, status=401)
+    elif username:
         user = User.objects.filter(username=username).first()
-        if user and hasattr(user, 'profile'):
-            profile = user.profile
     elif role:
         profile = UserProfile.objects.filter(role=role).first()
+        if profile:
+            user = profile.user
     
-    if not profile:
+    if not user:
         profile = UserProfile.objects.first()
+        if profile:
+            user = profile.user
 
-    if not profile:
-        return json_response({'error': 'No user profile found'}, status=404)
+    if not user or not hasattr(user, 'profile'):
+        return json_response({'error': 'User profile not found.'}, status=404)
 
-    token = AuthToken.generate(profile.user)
+    token = AuthToken.generate(user)
     return json_response({
         'token': token.key,
-        'user': profile.to_dict()
+        'user': user.profile.to_dict()
     })
 
 def auth_me(request):

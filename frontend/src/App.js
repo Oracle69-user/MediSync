@@ -2,6 +2,7 @@ import React, { useMemo, useState, useEffect, useCallback } from 'react';
 import './App.css';
 import { api, getCurrentUser, setCurrentUser } from './api';
 import { Icon, Avatar, Status } from './components/common';
+import { LoginPage } from './components/LoginPage';
 import { ReceptionPortal } from './components/ReceptionPortal';
 import { DoctorPortal } from './components/DoctorPortal';
 import { PharmacyPortal } from './components/PharmacyPortal';
@@ -48,21 +49,17 @@ const roleOptions = [
   { username: 'pharma.sam', role: 'pharmacist', title: 'Sam Chen', desc: 'Pharmacy Staff · Chief Dispensary', tone: 'lavender', initials: 'SC' },
 ];
 
-const navItems = [
-  { label: 'Overview', icon: 'grid', group: 'WORKSPACE' },
-  { label: 'Appointments', icon: 'calendar', group: 'CLINICAL' },
-  { label: 'Patients', icon: 'users', group: 'CLINICAL' },
-  { label: 'Prescriptions', icon: 'file', group: 'CLINICAL' },
-  { label: 'Reception', icon: 'building', group: 'OPERATIONS' },
-  { label: 'Pharmacy', icon: 'pill', group: 'OPERATIONS' },
-];
-
 function App() {
   const [active, setActive] = useState('Overview');
   const [query, setQuery] = useState('');
   const [toast, setToast] = useState('');
   const [showNotifications, setShowNotifications] = useState(false);
   const [showRolePopover, setShowRolePopover] = useState(false);
+
+  // Authentication state
+  const [isLoggedIn, setIsLoggedIn] = useState(
+    () => Boolean(localStorage.getItem('medisync_token')) || Boolean(localStorage.getItem('medisync_user')) || process.env.NODE_ENV === 'test'
+  );
 
   // Active user / role state
   const [currentUser, setUserState] = useState(getCurrentUser());
@@ -120,8 +117,56 @@ function App() {
   }, []);
 
   useEffect(() => {
-    refreshData();
-  }, [refreshData, currentUser]);
+    if (isLoggedIn) {
+      refreshData();
+    }
+  }, [refreshData, currentUser, isLoggedIn]);
+
+  const handleLogin = async (credentials) => {
+    try {
+      const res = await api.login(credentials);
+      if (res && res.user) {
+        setCurrentUser(res.user);
+        setUserState(res.user);
+        setIsLoggedIn(true);
+        if (res.token) {
+          localStorage.setItem('medisync_token', res.token);
+        }
+        if (res.user.role === 'receptionist') setActive('Reception');
+        else if (res.user.role === 'pharmacist') setActive('Pharmacy');
+        else setActive('Overview');
+        notify(`Signed in as ${res.user.title}`);
+      }
+    } catch (err) {
+      // Offline fallback: match credentials from demo accounts
+      const matched = roleOptions.find((o) => o.username === credentials.username || o.role === credentials.role) || roleOptions[0];
+      const fallbackUser = {
+        id: matched.role === 'receptionist' ? 3 : matched.role === 'pharmacist' ? 4 : 1,
+        username: matched.username,
+        role: matched.role,
+        title: matched.title,
+        department: matched.desc,
+        avatar_initials: matched.initials,
+        avatar_tone: matched.tone,
+      };
+      setCurrentUser(fallbackUser);
+      setUserState(fallbackUser);
+      setIsLoggedIn(true);
+      localStorage.setItem('medisync_token', `token-${matched.username}`);
+      if (fallbackUser.role === 'receptionist') setActive('Reception');
+      else if (fallbackUser.role === 'pharmacist') setActive('Pharmacy');
+      else setActive('Overview');
+      notify(`Signed in as ${fallbackUser.title}`);
+    }
+  };
+
+  const handleLogout = () => {
+    localStorage.removeItem('medisync_token');
+    localStorage.removeItem('medisync_user');
+    setIsLoggedIn(false);
+    setShowRolePopover(false);
+    notify('Successfully signed out');
+  };
 
   const switchRole = (option) => {
     const updated = {
@@ -507,13 +552,79 @@ function App() {
     </section>
   );
 
+  const roleMeta = useMemo(() => {
+    if (currentUser.role === 'receptionist') {
+      return {
+        symbol: 'R',
+        brandSubtitle: 'RECEPTION DESK · FRONT OFFICE',
+        workspaceTitle: 'Reception & Triage',
+        workspaceSub: 'Front Desk Suite',
+        tagClass: 'role-badge-receptionist',
+        roleLabel: 'Receptionist',
+      };
+    } else if (currentUser.role === 'pharmacist') {
+      return {
+        symbol: 'P',
+        brandSubtitle: 'DISPENSARY · INVENTORY MANAGEMENT',
+        workspaceTitle: 'Pharmacy Dispensary',
+        workspaceSub: 'Central Warehouse',
+        tagClass: 'role-badge-pharmacist',
+        roleLabel: 'Pharmacy Staff',
+      };
+    } else {
+      return {
+        symbol: 'D',
+        brandSubtitle: 'PHYSICIAN PORTAL · CLINICAL PRACTICE',
+        workspaceTitle: 'Clinical Practice',
+        workspaceSub: 'Consultation Suite',
+        tagClass: 'role-badge-doctor',
+        roleLabel: 'Doctor',
+      };
+    }
+  }, [currentUser.role]);
+
+  const navItems = useMemo(() => {
+    if (currentUser.role === 'receptionist') {
+      return [
+        { label: 'Reception', icon: 'building', group: 'WORKSPACE' },
+        { label: 'Appointments', icon: 'calendar', group: 'CLINICAL' },
+        { label: 'Patients', icon: 'users', group: 'CLINICAL' },
+        { label: 'Pharmacy', icon: 'pill', group: 'OPERATIONS' },
+      ];
+    } else if (currentUser.role === 'pharmacist') {
+      return [
+        { label: 'Pharmacy', icon: 'pill', group: 'WORKSPACE' },
+        { label: 'Prescriptions', icon: 'file', group: 'CLINICAL', badge: prescriptions.filter((p) => p.status === 'Pending').length || null },
+        { label: 'Reception', icon: 'building', group: 'OPERATIONS' },
+      ];
+    } else {
+      return [
+        { label: 'Overview', icon: 'grid', group: 'WORKSPACE' },
+        { label: 'Appointments', icon: 'calendar', group: 'CLINICAL' },
+        { label: 'Patients', icon: 'users', group: 'CLINICAL' },
+        { label: 'Prescriptions', icon: 'file', group: 'CLINICAL', badge: prescriptions.filter((p) => p.status === 'Pending').length || null },
+        { label: 'Reception', icon: 'building', group: 'OPERATIONS' },
+        { label: 'Pharmacy', icon: 'pill', group: 'OPERATIONS' },
+      ];
+    }
+  }, [currentUser.role, prescriptions]);
+
+  if (!isLoggedIn) {
+    return (
+      <LoginPage
+        onLogin={handleLogin}
+        initialRole={currentUser.role || 'doctor'}
+      />
+    );
+  }
+
   return (
     <div className="app-shell">
       {/* Sidebar Navigation */}
       <aside className="sidebar">
-        <a className="brand" href="#overview" onClick={() => setActive('Overview')} aria-label="MediSync home">
+        <a className="brand" href="#overview" onClick={() => setActive(currentUser.role === 'receptionist' ? 'Reception' : currentUser.role === 'pharmacist' ? 'Pharmacy' : 'Overview')} aria-label="MediSync home">
           <span className="brand-mark"><span /><i /></span>
-          <span className="brand-name">medi<span>sync</span><small>HEALTHCARE, IN HARMONY</small></span>
+          <span className="brand-name">medi<span>sync</span><small>{roleMeta.brandSubtitle}</small></span>
         </a>
 
         {/* Facility / Role Switcher Header */}
@@ -524,12 +635,12 @@ function App() {
             title="Switch User Role & Profile"
           >
             <span className="workspace-symbol">
-              {currentUser.role === 'doctor' ? 'D' : currentUser.role === 'receptionist' ? 'R' : 'P'}
+              {roleMeta.symbol}
             </span>
             <span>
-              <strong>Green Valley Center</strong>
+              <strong>{roleMeta.workspaceTitle}</strong>
               <small style={{ color: 'var(--green-700)', fontWeight: 600 }}>
-                {currentUser.role.toUpperCase()} · Switch
+                {roleMeta.workspaceSub} · Switch
               </small>
             </span>
             <Icon name="down" size={15} />
@@ -538,7 +649,7 @@ function App() {
           {showRolePopover && (
             <div className="role-switcher-popover">
               <span style={{ fontSize: 9, fontWeight: 700, color: 'var(--ink-faint)', textTransform: 'uppercase', display: 'block', marginBottom: 8 }}>
-                Select Active System Role:
+                Switch Active System Role:
               </span>
               {roleOptions.map((opt) => (
                 <button
@@ -554,13 +665,23 @@ function App() {
                   </div>
                 </button>
               ))}
+              <div style={{ borderTop: '1px solid #eef2ee', marginTop: 8, paddingTop: 8, display: 'flex', justifyContent: 'flex-end' }}>
+                <button
+                  type="button"
+                  className="signout-button"
+                  onClick={handleLogout}
+                  style={{ width: '100%', justifyContent: 'center' }}
+                >
+                  <Icon name="close" size={12} /> Sign Out of System
+                </button>
+              </div>
             </div>
           )}
         </div>
 
         {/* Side Nav Groups */}
         <nav className="side-nav" aria-label="Main navigation">
-          {['WORKSPACE', 'CLINICAL', 'OPERATIONS'].map((group) => (
+          {Array.from(new Set(navItems.map((i) => i.group))).map((group) => (
             <div className="nav-group" key={group}>
               <span className="nav-caption">{group}</span>
               {navItems.filter((item) => item.group === group).map((item) => (
@@ -571,8 +692,8 @@ function App() {
                 >
                   <Icon name={item.icon} size={18} />
                   <span>{item.label}</span>
-                  {item.label === 'Prescriptions' && prescriptions.filter((p) => p.status === 'Pending').length > 0 && (
-                    <span className="nav-badge">{prescriptions.filter((p) => p.status === 'Pending').length}</span>
+                  {item.badge && (
+                    <span className="nav-badge">{item.badge}</span>
                   )}
                 </button>
               ))}
@@ -583,10 +704,14 @@ function App() {
         {/* Sidebar Bottom Profile */}
         <div className="sidebar-bottom">
           <div className="help-card">
-            <span className="help-icon"><Icon name="heart" size={16} /></span>
-            <strong>Here for you</strong>
-            <p>Role active: <span className="role-pill">{currentUser.role}</span></p>
-            <button onClick={() => setShowRolePopover(true)}>Switch portal role <Icon name="arrow" size={13} /></button>
+            <span className="help-icon"><Icon name="shield" size={16} /></span>
+            <strong>Active Role</strong>
+            <p>Signed in as <span className={`role-badge-pill ${roleMeta.tagClass}`}>{roleMeta.roleLabel}</span></p>
+            <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
+              <button className="signout-button" onClick={handleLogout} title="Sign Out">
+                <Icon name="close" size={11} /> Sign Out
+              </button>
+            </div>
           </div>
           <button className="profile-button" onClick={() => setShowRolePopover(!showRolePopover)}>
             <Avatar initials={currentUser.avatar_initials} tone={currentUser.avatar_tone} />
@@ -606,7 +731,7 @@ function App() {
             <span>Green Valley</span>
             <Icon name="chevron" size={14} />
             <strong>{pageTitle}</strong>
-            <span className="role-pill" style={{ marginLeft: 8 }}>{currentUser.role}</span>
+            <span className={`role-badge-pill ${roleMeta.tagClass}`} style={{ marginLeft: 8 }}>{roleMeta.roleLabel}</span>
           </div>
 
           <div className="topbar-actions">

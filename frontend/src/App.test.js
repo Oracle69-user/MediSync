@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import App from './App';
 
@@ -63,4 +63,27 @@ test('opens add medication modal in pharmacy portal', () => {
   userEvent.click(screen.getByRole('button', { name: /add medication/i }));
   expect(screen.getByRole('heading', { name: /add new medication/i })).toBeInTheDocument();
   userEvent.click(screen.getByRole('button', { name: /cancel/i }));
+});
+
+test('renders login page upon sign out and logs in as receptionist', async () => {
+  render(<App />);
+
+  // Click sign out
+  const signOutBtn = screen.getByRole('button', { name: /sign out/i });
+  userEvent.click(signOutBtn);
+
+  // Expect Login Page heading
+  expect(screen.getByRole('heading', { name: /sign in to your portal/i })).toBeInTheDocument();
+
+  // Click Receptionist role tab
+  userEvent.click(screen.getByRole('tab', { name: /receptionist/i }));
+
+  // Click Quick demo access button
+  userEvent.click(screen.getByRole('button', { name: /quick demo access/i }));
+
+  // Receptionist UI rendered
+  await waitFor(() => {
+    expect(screen.getByRole('heading', { name: 'Reception desk' })).toBeInTheDocument();
+  });
+  expect(screen.getAllByText('Receptionist').length).toBeGreaterThan(0);
 });

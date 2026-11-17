@@ -53,10 +53,10 @@ export const api = {
   getMe: () => fetch(`${API_BASE}/auth/me/`, { headers: getHeaders() }).then(handleResponse),
   getUsers: (role) => fetch(`${API_BASE}/auth/users/${role ? `?role=${role}` : ''}`, { headers: getHeaders() }).then(handleResponse),
   getDoctors: () => fetch(`${API_BASE}/doctors/`, { headers: getHeaders() }).then(handleResponse),
-  login: (role) => fetch(`${API_BASE}/auth/login/`, {
+  login: (credentials) => fetch(`${API_BASE}/auth/login/`, {
     method: 'POST',
-    headers: getHeaders(),
-    body: JSON.stringify({ role })
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(typeof credentials === 'string' ? { role: credentials } : (credentials || {}))
   }).then(handleResponse),
 
   // Reception
