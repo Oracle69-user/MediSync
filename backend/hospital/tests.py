@@ -20,10 +20,15 @@ class HospitalSystemTests(TestCase):
         self.client = Client()
         today = timezone.now().date()
         self.doc_user = User.objects.create_user('dr.test', password='doctor-password-1')
-        self.doc = UserProfile.objects.create(user=self.doc_user, role='doctor', title='Dr. Emily Morgan', specialization='General Practice')
+        self.doc = UserProfile.objects.create(user=self.doc_user, role='doctor', title='Dr. Saroj Thapa', specialization='General Practice')
         self.doc_token = str(RefreshToken.for_user(self.doc_user).access_token)
         self.rec_user = User.objects.create_user('rec.test', password='reception-password-1')
         self.rec = UserProfile.objects.create(user=self.rec_user, role='receptionist', title='Alex Rivera')
+        hospital_user = User.objects.create_user('hospital.test', password='hospital-password-1')
+        hospital_profile = UserProfile.objects.create(user=hospital_user, role='hospital', title='Test Hospital')
+        self.hospital = HospitalOrganization.objects.create(profile=hospital_profile, name='Test Hospital')
+        self.hospital.doctors.add(self.doc)
+        self.hospital.receptionists.add(self.rec)
         self.rec_token = str(RefreshToken.for_user(self.rec_user).access_token)
         self.pharma_user = User.objects.create_user('pharma.test', password='pharmacy-password-1')
         self.pharma = UserProfile.objects.create(user=self.pharma_user, role='pharmacist', title='Sam Chen')
@@ -33,7 +38,7 @@ class HospitalSystemTests(TestCase):
             min_threshold=30, unit_price=Decimal('12.50'), expiry_date=today + timedelta(days=200), batch_number='B-01'
         )
         self.patient = Patient.objects.create(
-            patient_id='PT-9001', name='John Doe', age=45, gender='Male', condition='Hypertension', assigned_doctor=self.doc
+            patient_id='PT-9001', name='John Doe', age=45, gender='Male', condition='Hypertension', assigned_doctor=self.doc, hospital=self.hospital
         )
 
     def auth(self, token):
@@ -74,11 +79,46 @@ class HospitalSystemTests(TestCase):
             'date': timezone.now().date().isoformat(), 'time': '10:00', 'reason': 'Follow-up'
         }, content_type='application/json', **self.auth(self.rec_token))
         self.assertEqual(created.status_code, 201)
-        changed = self.client.patch(f"/api/appointments/{created.json()['id']}/status/", {'status': 'Completed'}, content_type='application/json', **self.auth(self.rec_token))
+        changed = self.client.patch(f"/api/appointments/{created.json()['id']}/status/", {'status': 'Cancelled'}, content_type='application/json', **self.auth(self.rec_token))
         self.assertEqual(changed.status_code, 200)
-        self.assertEqual(changed.json()['status'], 'Completed')
+        self.assertEqual(changed.json()['status'], 'Cancelled')
         invalid = self.client.patch(f"/api/appointments/{created.json()['id']}/status/", {'status': 'Made up'}, content_type='application/json', **self.auth(self.rec_token))
         self.assertEqual(invalid.status_code, 400)
+
+    def test_receptionist_to_doctor_appointment_workflow(self):
+        registered = self.client.post('/api/patients/', {
+            'name': 'Ram Sharma', 'age': 38, 'gender': 'Male', 'phone': '9800000001', 'address': 'Kathmandu'
+        }, content_type='application/json', **self.auth(self.rec_token))
+        self.assertEqual(registered.status_code, 201)
+        patient_id = registered.json()['id']
+        self.assertTrue(patient_id.startswith('PT-'))
+        appointment = self.client.post('/api/appointments/', {
+            'patient_id': patient_id, 'doctor_id': self.doc.id,
+            'date': (timezone.localdate() + timedelta(days=1)).isoformat(), 'time': '10:30',
+            'reason': 'Consultation', 'notes': 'New patient', 'priority': 'Normal'
+        }, content_type='application/json', **self.auth(self.rec_token))
+        self.assertEqual(appointment.status_code, 201)
+        self.assertTrue(appointment.json()['appointment_id'].startswith('APT-'))
+        self.assertEqual(appointment.json()['status'], 'Scheduled')
+        appt_id = appointment.json()['id']
+        doctor_list = self.client.get('/api/appointments/', **self.auth(self.doc_token))
+        self.assertTrue(any(item['id'] == appt_id for item in doctor_list.json()))
+        started = self.client.patch(f'/api/appointments/{appt_id}/status/', {'status': 'In Progress'}, content_type='application/json', **self.auth(self.doc_token))
+        self.assertEqual(started.status_code, 200)
+        history = self.client.get(f'/api/doctor/patients/{patient_id}/history/', **self.auth(self.doc_token))
+        self.assertEqual(history.status_code, 200)
+        self.assertEqual(history.json()['patient']['name'], 'Ram Sharma')
+        saved = self.client.post('/api/doctor/consultations/', {
+            'patient_id': patient_id, 'appointment_id': appt_id, 'diagnosis': 'Seasonal allergy',
+            'symptoms': 'Sneezing', 'notes': 'Stable', 'prescriptions': [{'medicine_id': self.med_amox.id, 'quantity': 5}]
+        }, content_type='application/json', **self.auth(self.doc_token))
+        self.assertEqual(saved.status_code, 201)
+        self.assertEqual(saved.json()['appointment']['status'], 'Completed')
+        self.assertIsNotNone(saved.json()['appointment']['completed_at'])
+        receptionist_list = self.client.get('/api/appointments/', **self.auth(self.rec_token))
+        row = next(item for item in receptionist_list.json() if item['id'] == appt_id)
+        self.assertEqual(row['status'], 'Completed')
+        self.assertEqual(len(self.client.get(f'/api/doctor/patients/{patient_id}/history/', **self.auth(self.doc_token)).json()['consultations']), 1)
 
     def test_consultation_history_and_encryption_at_rest(self):
         response = self.client.post('/api/doctor/consultations/', {
@@ -144,17 +184,23 @@ class HospitalSystemTests(TestCase):
         hospital_login = self.client.post('/api/auth/login/', {
             'username': 'suju', 'password': 'test123', 'role': 'hospital'
         }, content_type='application/json')
+        receptionist_login = self.client.post('/api/auth/login/', {
+            'username': 'receptionist.alex', 'password': 'test123', 'role': 'receptionist'
+        }, content_type='application/json')
         self.assertEqual(doctor_login.status_code, 200)
         self.assertEqual(doctor_login.json()['user']['title'], 'Saroj Thapa')
         self.assertEqual(hospital_login.status_code, 200)
+        self.assertEqual(receptionist_login.status_code, 200)
         self.assertEqual(hospital_login.json()['user']['title'], 'Suju Hospital')
         self.assertEqual(self.client.post('/api/auth/login/', {
             'username': 'suju', 'password': 'test123', 'role': 'doctor'
         }, content_type='application/json').status_code, 403)
         doctor_token = doctor_login.json()['access']
         hospital_token = hospital_login.json()['access']
+        receptionist_token = receptionist_login.json()['access']
         self.assertEqual(self.client.get('/api/doctor/dashboard/', **self.auth(doctor_token)).status_code, 200)
         self.assertEqual(self.client.get('/api/hospital/dashboard/', **self.auth(hospital_token)).status_code, 200)
+        self.assertEqual(self.client.get('/api/reception/overview/', **self.auth(receptionist_token)).status_code, 200)
         profile_update = self.client.patch('/api/hospital/profile/', {
             'name': 'Suju General Hospital', 'address': 'Central Road', 'phone': '555-0100'
         }, content_type='application/json', **self.auth(hospital_token))

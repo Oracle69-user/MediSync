@@ -72,7 +72,7 @@ test('login requires backend credentials and displays authentication errors', as
   await userEvent.clear(screen.getByLabelText('Username'));
   await userEvent.type(screen.getByLabelText('Username'), 'unknown.user');
   await userEvent.type(screen.getByLabelText('Password'), 'wrong-password');
-  await userEvent.click(screen.getByRole('button', { name: /enter doctor portal/i }));
+  await userEvent.click(screen.getByRole('button', { name: /sign in/i }));
   expect(await screen.findByText('Invalid username or password.')).toBeInTheDocument();
   expect(sessionStorage.getItem('medisync_access')).toBeNull();
 });
@@ -83,7 +83,7 @@ test('doctor workspace loads server data and only shows doctor routes', async ()
   await userEvent.clear(screen.getByLabelText('Username'));
   await userEvent.type(screen.getByLabelText('Username'), 'doctor.test');
   await userEvent.type(screen.getByLabelText('Password'), 'safe-password');
-  await userEvent.click(screen.getByRole('button', { name: /enter doctor portal/i }));
+  await userEvent.click(screen.getByRole('button', { name: /sign in/i }));
   expect(await screen.findByRole('heading', { name: 'Overview' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Patients' })).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Reception' })).not.toBeInTheDocument();
@@ -96,13 +96,13 @@ test('appointment creation uses a registered patient and reloads persisted API d
   await screen.findByRole('heading', { name: 'Overview' });
   await userEvent.click(screen.getByRole('button', { name: /new appointment/i }));
   await userEvent.selectOptions(screen.getByLabelText('Patient'), 'PT-1');
+  fireEvent.change(screen.getByLabelText('Appointment date'), { target: { value: '2026-11-18' } });
   fireEvent.change(screen.getByLabelText('Appointment time'), { target: { value: '14:30' } });
-  await userEvent.click(screen.getByRole('button', { name: /add appointment/i }));
+  await userEvent.click(screen.getByRole('button', { name: /book appointment/i }));
   await waitFor(() => expect(global.fetch).toHaveBeenCalledWith(expect.stringContaining('/appointments/'), expect.objectContaining({ method: 'POST' })));
   await waitFor(() => expect(server.appointments).toHaveLength(1));
-  expect(await screen.findByText('Appointment added to today’s schedule')).toBeInTheDocument();
-  await userEvent.click(screen.getByRole('button', { name: 'Appointments' }));
-  expect(await screen.findByRole('heading', { name: /today’s schedule/i })).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: 'Incoming Appointments' }));
+  expect((await screen.findAllByRole('heading', { name: /incoming appointments/i })).length).toBeGreaterThan(0);
   expect(await screen.findByText('Jamie Lee')).toBeInTheDocument();
 });
 
@@ -144,10 +144,9 @@ test('patient can register, view health history and manage doctor consent', asyn
 test('hospital portal registers patients and opens hospital-scoped records', async () => {
   const server = mockApi(hospitalUser);
   render(<App />);
-  await userEvent.click(screen.getByRole('tab', { name: /hospital/i }));
-  expect(screen.getByLabelText('Username')).toHaveValue('suju');
+  await userEvent.type(screen.getByLabelText('Username'), 'suju');
   await userEvent.type(screen.getByLabelText('Password'), 'test123');
-  await userEvent.click(screen.getByRole('button', { name: /enter hospital portal/i }));
+  await userEvent.click(screen.getByRole('button', { name: /sign in/i }));
   expect(await screen.findByRole('heading', { name: 'Hospital overview' })).toBeInTheDocument();
   expect(await screen.findByText('Registered patients')).toBeInTheDocument();
   await userEvent.click(screen.getByRole('button', { name: 'Patients' }));
@@ -169,20 +168,19 @@ test('hospital portal registers patients and opens hospital-scoped records', asy
   expect(global.fetch).toHaveBeenCalledWith(expect.stringContaining('/hospital/profile/'), expect.objectContaining({ method: 'PATCH' }));
 });
 
-test('doctor can update a visit and create a consultation with a prescription', async () => {
+test('doctor starts an appointment and completes the consultation with a prescription', async () => {
   const server = signInAs(doctor);
-  server.appointments.push({ id: 51, patient: 'Jamie Lee', patient_id: 'PT-1', initials: 'JL', tone: 'green', time: '10:00 AM', date: '2026-11-17', status: 'Waiting', detail: 'Follow-up' });
+  server.appointments.push({ id: 51, appointment_id: 'APT-000051', patient: 'Jamie Lee', patient_id: 'PT-1', initials: 'JL', tone: 'green', time: '10:00 AM', date: '2026-11-17', status: 'Scheduled', detail: 'Follow-up' });
   render(<App />);
   await screen.findByRole('heading', { name: 'Overview' });
-  await userEvent.click(screen.getByRole('button', { name: 'Start visit' }));
-  await waitFor(() => expect(server.appointments[0].status).toBe('In progress'));
-  await userEvent.click(screen.getByRole('button', { name: 'View Assigned Patients' }));
-  await userEvent.click(screen.getByRole('button', { name: 'Consult' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Incoming Appointments' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Start Appointment' }));
+  await waitFor(() => expect(server.appointments[0].status).toBe('In Progress'));
   await userEvent.clear(screen.getByLabelText('Primary Diagnosis *'));
   await userEvent.type(screen.getByLabelText('Primary Diagnosis *'), 'Acute sinusitis');
   await userEvent.click(screen.getByRole('button', { name: /add medication/i }));
   await userEvent.selectOptions(screen.getAllByRole('combobox')[0], '3');
-  await userEvent.click(screen.getByRole('button', { name: /save consultation record/i }));
+  await userEvent.click(screen.getByRole('button', { name: /complete appointment/i }));
   await waitFor(() => expect(global.fetch).toHaveBeenCalledWith(expect.stringContaining('/doctor/consultations/'), expect.objectContaining({ method: 'POST' })));
-  expect(await screen.findByText(/consultation for Acute sinusitis recorded successfully/i)).toBeInTheDocument();
+  expect(await screen.findByText(/appointment completed and consultation saved/i)).toBeInTheDocument();
 });

@@ -9,7 +9,7 @@ class MediSyncPermission(BasePermission):
         ('auth_logout', 'POST'): {'doctor', 'receptionist', 'pharmacist', 'patient', 'hospital'},
         ('list_users', 'GET'): {'doctor', 'receptionist'},
         ('list_doctors', 'GET'): {'doctor', 'receptionist', 'patient'},
-        ('reception_overview', 'GET'): {'doctor', 'receptionist'},
+        ('reception_overview', 'GET'): {'receptionist'},
         ('patients_list_create', 'GET'): {'doctor', 'receptionist'},
         ('patients_list_create', 'POST'): {'receptionist'},
         ('patient_detail', 'GET'): {'doctor', 'receptionist', 'patient'},

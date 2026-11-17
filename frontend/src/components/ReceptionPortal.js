@@ -10,6 +10,8 @@ export function ReceptionPortal({
   onOpenAddPatient,
   onOpenAssignDoctor,
   onOpenNewAppointment,
+  onRescheduleAppointment,
+  onCancelAppointment,
   onUpdateAppointmentStatus,
   notify,
 }) {
@@ -20,7 +22,7 @@ export function ReceptionPortal({
   );
 
   const filteredAppointments = appointments.filter((a) =>
-    `${a.patient} ${a.detail} ${a.time} ${a.doctor || ''}`.toLowerCase().includes(query.toLowerCase())
+    `${a.patient} ${a.patient_id} ${a.appointment_id} ${a.detail} ${a.time} ${a.date} ${a.status} ${a.doctor || ''}`.toLowerCase().includes(query.toLowerCase())
   );
 
   return (
@@ -47,8 +49,8 @@ export function ReceptionPortal({
             <span className="stat-icon mint"><Icon name="users" /></span>
             <span className="stat-note">Right now</span>
           </div>
-          <div className="stat-number">{String(overview?.checked_in ?? 0).padStart(2, '0')}</div>
-          <div className="stat-label">Patients checked in</div>
+          <div className="stat-number">{String(overview?.total_patients ?? 0).padStart(2, '0')}</div>
+          <div className="stat-label">Registered patients</div>
         </article>
 
         <article className="stat-card">
@@ -56,8 +58,8 @@ export function ReceptionPortal({
             <span className="stat-icon lilac"><Icon name="clock" /></span>
           <span className="stat-note">Today</span>
           </div>
-          <div className="stat-number">{overview?.avg_wait_time ?? '—'}{overview?.avg_wait_time && <span className="stat-unit"> min</span>}</div>
-          <div className="stat-label">Average wait time <span>not available</span></div>
+          <div className="stat-number">{String(overview?.upcoming_appointments ?? 0).padStart(2, '0')}</div>
+          <div className="stat-label">Upcoming appointments</div>
         </article>
 
         <article className="stat-card">
@@ -76,6 +78,12 @@ export function ReceptionPortal({
           </div>
           <div className="stat-number">{String(overview?.completed ?? 0).padStart(2, '0')}</div>
           <div className="stat-label">Visits completed</div>
+        </article>
+
+        <article className="stat-card">
+          <div className="stat-top"><span className="stat-icon peach"><Icon name="close" /></span><span className="stat-note">All time</span></div>
+          <div className="stat-number">{String(overview?.cancelled ?? 0).padStart(2, '0')}</div>
+          <div className="stat-label">Cancelled appointments</div>
         </article>
       </section>
 
@@ -104,17 +112,25 @@ export function ReceptionPortal({
         </button>
       </div>
 
+      {!!overview?.recent_patients?.length && <section className="panel data-panel" style={{ marginTop: 14 }}>
+        <div className="panel-heading"><div><span className="section-kicker">LATEST INTAKE</span><h3>Recent patient registrations</h3></div></div>
+        <div className="appointment-list">{overview.recent_patients.map((patient) => <div className="appointment-row" key={patient.id}>
+          <Avatar initials={patient.initials} tone={patient.tone} /><div className="appointment-person"><strong>{patient.name}</strong><span>{patient.id} · {patient.created_at ? new Date(patient.created_at).toLocaleDateString() : 'Recently registered'}</span></div>
+          <button className="soft-button" onClick={() => onOpenNewAppointment(patient)}>Book appointment</button>
+        </div>)}</div>
+      </section>}
+
       {/* TAB 1: WAITING ROOM & QUEUE */}
       {subTab === 'queue' && (
         <section className="panel data-panel">
           <div className="panel-heading">
             <div>
-              <span className="section-kicker">LIVE QUEUE · {overview?.checked_in || 0} PATIENTS IN CLINIC</span>
-              <h3>Waiting room <span className="count-badge">{filteredAppointments.length} scheduled</span></h3>
+                <span className="section-kicker">LIVE SCHEDULE · {overview?.scheduled_today || 0} TODAY</span>
+                <h3>Appointments <span className="count-badge">{filteredAppointments.length} records</span></h3>
             </div>
             <div style={{ display: 'flex', gap: 8 }}>
               <button className="soft-button" onClick={onOpenNewAppointment}>
-                <Icon name="plus" size={16} /> Check in patient
+                <Icon name="plus" size={16} /> Book appointment
               </button>
             </div>
           </div>
@@ -130,7 +146,7 @@ export function ReceptionPortal({
                 <div className="appointment-row" key={item.id || `${item.patient}-${index}`}>
                   <div className="appointment-time">
                     {item.time}
-                    <span>{index === 0 ? 'Now' : `Slot ${String(index + 1).padStart(2, '0')}`}</span>
+                    <span>{item.date} · {item.appointment_id}</span>
                   </div>
                   <Avatar initials={item.initials} tone={item.tone} />
                   <div className="appointment-person">
@@ -139,21 +155,15 @@ export function ReceptionPortal({
                   </div>
                   <Status>{item.status}</Status>
                   <div style={{ display: 'flex', gap: 4, marginLeft: 8 }}>
-                    {item.status !== 'Completed' && (
-                      <button
-                        className="soft-button"
-                        style={{ height: 26, fontSize: 9, padding: '0 8px' }}
-                        onClick={() => onUpdateAppointmentStatus(item.id, item.status === 'Waiting' ? 'In progress' : 'Completed')}
-                        title="Advance appointment status"
-                      >
-                        {item.status === 'Waiting' ? 'Call in' : 'Complete'}
-                      </button>
-                    )}
+                    {['Scheduled', 'Confirmed'].includes(item.status) && <>
+                      <button className="soft-button" onClick={() => onRescheduleAppointment(item)}>Reschedule</button>
+                      <button className="cancel-button" onClick={() => onCancelAppointment(item)}>Cancel</button>
+                    </>}
                   </div>
                 </div>
               ))
             ) : (
-              <EmptyState message="No scheduled visits in waiting room matching your search." />
+              <EmptyState message="No appointments match your search." />
             )}
           </div>
         </section>
@@ -223,6 +233,7 @@ export function ReceptionPortal({
                     <td className="muted-cell">{patient.lastVisit}</td>
                     <td>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <button className="soft-button" style={{ height: 26, fontSize: 9, padding: '0 8px' }} onClick={() => onOpenNewAppointment(patient)}><Icon name="calendar" size={13} /> Book</button>
                         <button
                           className="soft-button"
                           style={{ height: 26, fontSize: 9, padding: '0 8px' }}

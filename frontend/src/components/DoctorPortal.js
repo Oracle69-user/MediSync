@@ -10,6 +10,7 @@ export function DoctorPortal({
   onOpenMedicalHistory,
   onOpenNewConsultation,
   onOpenNewAppointment,
+  onStartAppointment,
   onUpdateAppointmentStatus,
   notify,
 }) {
@@ -20,7 +21,7 @@ export function DoctorPortal({
   );
 
   const filteredAppointments = appointments.filter((a) =>
-    `${a.patient} ${a.detail} ${a.time}`.toLowerCase().includes(query.toLowerCase())
+    `${a.patient} ${a.patient_id} ${a.appointment_id} ${a.detail} ${a.time} ${a.date} ${a.status}`.toLowerCase().includes(query.toLowerCase())
   );
 
   const recentConsultations = dashboard?.recent_consultations || [];
@@ -109,7 +110,7 @@ export function DoctorPortal({
                   <div className="appointment-row" key={item.id || index}>
                     <div className="appointment-time">
                       {item.time}
-                      <span>{index === 0 ? 'Now' : `Slot ${String(index + 1).padStart(2, '0')}`}</span>
+                      <span>{item.date}</span>
                     </div>
                     <Avatar initials={item.initials} tone={item.tone} />
                     <div className="appointment-person">
@@ -117,14 +118,8 @@ export function DoctorPortal({
                       <span>{item.detail}</span>
                     </div>
                     <Status>{item.status}</Status>
-                    {item.status !== 'Completed' && item.status !== 'Cancelled' && <button className="soft-button" style={{ height: 26, fontSize: 9, padding: '0 8px' }} onClick={() => onUpdateAppointmentStatus(item.id, item.status === 'Waiting' ? 'In progress' : 'Completed')}>{item.status === 'Waiting' ? 'Start visit' : 'Complete visit'}</button>}
-                    <button
-                      className="soft-button"
-                      style={{ height: 26, fontSize: 9, padding: '0 8px' }}
-                      onClick={() => onOpenNewConsultation({ id: item.patient_id || item.patient, name: item.patient, initials: item.initials, tone: item.tone })}
-                    >
-                      Consult
-                    </button>
+                    <span className="appointment-code">{item.appointment_id}</span>
+                    {['Scheduled', 'Confirmed', 'In Progress'].includes(item.status) && <button className="soft-button" style={{ height: 28, fontSize: 9, padding: '0 8px' }} onClick={() => onStartAppointment(item)}>{item.status === 'In Progress' ? 'Continue appointment' : 'Start Appointment'}</button>}
                   </div>
                 ))
               ) : (

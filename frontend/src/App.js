@@ -15,6 +15,14 @@ import { RestockModal } from './components/RestockModal';
 import { PatientPortal } from './components/PatientPortal';
 import { HospitalPortal } from './components/HospitalPortal';
 
+const toInputTime = (value = '') => {
+  const match = value.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+  if (!match) return value;
+  let hours = Number(match[1]) % 12;
+  if (match[3].toUpperCase() === 'PM') hours += 12;
+  return `${String(hours).padStart(2, '0')}:${match[2]}`;
+};
+
 function App() {
   const [active, setActive] = useState(() => {
     const role = getCurrentUser().role;
@@ -53,10 +61,14 @@ function App() {
 
   // Modal states
   const [showAppointment, setShowAppointment] = useState(false);
+  const [editingAppointment, setEditingAppointment] = useState(null);
+  const [appointmentPatientId, setAppointmentPatientId] = useState('');
   const [showAddPatient, setShowAddPatient] = useState(false);
   const [assigningPatient, setAssigningPatient] = useState(null);
   const [historyPatientId, setHistoryPatientId] = useState(null);
   const [consultingPatient, setConsultingPatient] = useState(null);
+  const [appointmentWorkspace, setAppointmentWorkspace] = useState(null);
+  const [appointmentHistory, setAppointmentHistory] = useState(null);
   const [showAddMedicine, setShowAddMedicine] = useState(false);
   const [editingMedicine, setEditingMedicine] = useState(null);
   const [restockingMedicine, setRestockingMedicine] = useState(null);
@@ -169,28 +181,45 @@ function App() {
     const selectedPatient = patients.find((p) => p.id === patientId);
     const timeVal = form.get('time');
     const reason = form.get('reason') || 'Consultation';
-    if (!patientId || !selectedPatient || !timeVal) return;
+    const appointmentData = {
+      patient_id: patientId,
+      doctor_id: currentUser.role === 'receptionist' ? Number(form.get('doctor_id')) : currentUser.id,
+      date: form.get('date'), time: timeVal, reason,
+      notes: form.get('notes') || '', priority: form.get('priority') || 'Normal',
+    };
+    if (!patientId || !selectedPatient || !timeVal || !appointmentData.date || !appointmentData.doctor_id) return;
 
     try {
-      await api.createAppointment({
-        patient_id: patientId,
-        time: timeVal,
-        reason,
-        date: new Date().toISOString().split('T')[0],
-      });
+      const result = editingAppointment
+        ? await api.updateAppointment(editingAppointment.id, appointmentData)
+        : await api.createAppointment(appointmentData);
       await refreshData();
       setShowAppointment(false);
-      notify('Appointment added to today’s schedule');
+      setEditingAppointment(null);
+      setAppointmentPatientId('');
+      notify(editingAppointment ? `${result.appointment_id} rescheduled` : `Appointment ${result.appointment_id} booked for ${selectedPatient.name}`);
     } catch (err) { setApiError(err.message); throw err; }
+  };
+
+  const openAppointmentDialog = (item = null) => {
+    if (item?.status) {
+      setEditingAppointment(item);
+      setAppointmentPatientId(item.patient_id);
+    } else {
+      setEditingAppointment(null);
+      setAppointmentPatientId(item?.id || '');
+    }
+    setShowAppointment(true);
   };
 
   // Patient Registration Handler
   const handleAddPatient = async (patientData) => {
     try {
-      if (currentUser.role === 'hospital') await api.createHospitalPatient(patientData);
-      else await api.createPatient(patientData);
+      const result = currentUser.role === 'hospital'
+        ? await api.createHospitalPatient(patientData)
+        : await api.createPatient(patientData);
       await refreshData();
-      notify(`Registered ${patientData.name} into patient directory`);
+      notify(`Registered ${patientData.name} · ${result.id}`);
     } catch (err) { setApiError(err.message); throw err; }
   };
 
@@ -224,12 +253,30 @@ function App() {
     } catch (err) { setApiError(err.message); }
   };
 
+  const handleStartAppointment = async (appointment) => {
+    try {
+      if (appointment.status !== 'In Progress') {
+        await api.updateAppointmentStatus(appointment.id, 'In Progress');
+      }
+      const history = await api.getPatientHistory(appointment.patient_id);
+      setAppointmentWorkspace(appointment);
+      setAppointmentHistory(history);
+      setConsultingPatient(history.patient);
+      await refreshData();
+    } catch (err) {
+      setApiError(err.message || 'Could not open this appointment workspace.');
+    }
+  };
+
   // Consultation Submission
   const handleSaveConsultation = async (consultationData) => {
     try {
       await api.createConsultation(consultationData);
       await refreshData();
-      notify(`Consultation for ${consultationData.diagnosis} recorded successfully`);
+      notify(consultationData.appointment_id ? 'Appointment completed and consultation saved' : `Consultation for ${consultationData.diagnosis} recorded successfully`);
+      setAppointmentWorkspace(null);
+      setAppointmentHistory(null);
+      setConsultingPatient(null);
     } catch (err) {
       setApiError(err.message || 'Error recording consultation');
       throw err;
@@ -311,6 +358,7 @@ function App() {
   const pageTitle = {
     Overview: 'Overview',
     Appointments: 'Appointments',
+    'Incoming Appointments': 'Incoming appointments',
     Patients: 'Patients',
     Prescriptions: 'Prescriptions',
     Reports: 'Medical reports',
@@ -326,12 +374,10 @@ function App() {
     <section className="panel data-panel">
       <div className="panel-heading">
         <div>
-          <span className="section-kicker">CLINICAL SCHEDULE</span>
-          <h3>Today’s schedule <span className="count-badge">{filteredAppointments.length} visits</span></h3>
+          <span className="section-kicker">{currentUser.role === 'doctor' ? 'DOCTOR SCHEDULE' : 'HOSPITAL SCHEDULE'}</span>
+          <h3>{currentUser.role === 'doctor' ? 'Incoming appointments' : 'Appointments'} <span className="count-badge">{filteredAppointments.length} visits</span></h3>
         </div>
-        <button className="soft-button" onClick={() => setShowAppointment(true)}>
-          <Icon name="plus" size={16} /> New appointment
-        </button>
+        {currentUser.role === 'receptionist' && <button className="soft-button" onClick={() => openAppointmentDialog()}><Icon name="plus" size={16} /> Book appointment</button>}
       </div>
       <div className="filter-strip">
         <span><Icon name="filter" size={16} /> All appointments</span>
@@ -341,17 +387,18 @@ function App() {
         {filteredAppointments.length ? (
           filteredAppointments.map((item, index) => (
             <div className="appointment-row" key={`${item.patient}-${index}`}>
-            <div className="appointment-time">
+              <div className="appointment-time">
                 {item.time}
-                <span>{index === 0 ? 'Now' : `Slot ${String(index + 1).padStart(2, '0')}`}</span>
+                <span>{item.date}</span>
               </div>
               <Avatar initials={item.initials} tone={item.tone} />
               <div className="appointment-person">
                 <strong>{item.patient}</strong>
-                <span>{item.detail}</span>
+                <span>{item.appointment_id} · {item.detail}</span>
               </div>
               <Status>{item.status}</Status>
-              {item.status !== 'Completed' && item.status !== 'Cancelled' && <button className="soft-button" onClick={() => handleUpdateAppointmentStatus(item.id, item.status === 'Waiting' ? 'In progress' : 'Completed')}>{item.status === 'Waiting' ? 'Start visit' : 'Complete visit'}</button>}
+              {currentUser.role === 'doctor' && ['Scheduled', 'Confirmed', 'In Progress'].includes(item.status) && <button className="soft-button" onClick={() => handleStartAppointment(item)}>{item.status === 'In Progress' ? 'Continue appointment' : 'Start Appointment'}</button>}
+              {currentUser.role === 'receptionist' && ['Scheduled', 'Confirmed'].includes(item.status) && <><button className="soft-button" onClick={() => openAppointmentDialog(item)}>Reschedule</button><button className="cancel-button" onClick={() => handleUpdateAppointmentStatus(item.id, { status: 'Cancelled' })}>Cancel</button></>}
             </div>
           ))
         ) : (
@@ -375,7 +422,7 @@ function App() {
       </div>
       <div className="filter-strip">
         <span><Icon name="users" size={16} /> Patient directory</span>
-        <span>Recently active <Icon name="down" size={14} /></span>
+        <span>Recently active</span>
       </div>
       <div className="table-scroll">
         <table>
@@ -530,7 +577,7 @@ function App() {
     } else {
       return [
         { label: 'Overview', icon: 'grid', group: 'WORKSPACE' },
-        { label: 'Appointments', icon: 'calendar', group: 'CLINICAL' },
+        { label: 'Incoming Appointments', icon: 'calendar', group: 'CLINICAL' },
         { label: 'Patients', icon: 'users', group: 'CLINICAL' },
         { label: 'Prescriptions', icon: 'file', group: 'CLINICAL', badge: prescriptions.filter((p) => p.status === 'Pending').length || null },
         { label: 'Reports', icon: 'file', group: 'CLINICAL' },
@@ -544,7 +591,6 @@ function App() {
       <LoginPage
         onLogin={handleLogin}
         onRegister={handlePatientRegister}
-        initialRole={currentUser.role || 'doctor'}
       />
     );
   }
@@ -687,7 +733,7 @@ function App() {
               </p>
             </div>
             {active === 'Overview' && (
-              <button className="soft-button heading-appointment" onClick={() => setShowAppointment(true)}>
+              <button className="soft-button heading-appointment" onClick={() => openAppointmentDialog()}>
                 <Icon name="plus" size={16} /> New appointment
               </button>
             )}
@@ -708,9 +754,9 @@ function App() {
               query={query}
               onOpenMedicalHistory={(pId) => setHistoryPatientId(pId)}
               onOpenNewConsultation={(pt) => setConsultingPatient(pt)}
-              onOpenNewAppointment={() => setShowAppointment(true)}
+              onOpenNewAppointment={() => openAppointmentDialog()}
+              onStartAppointment={handleStartAppointment}
               notify={notify}
-              onUpdateAppointmentStatus={handleUpdateAppointmentStatus}
             />
           )}
 
@@ -723,7 +769,9 @@ function App() {
               query={query}
               onOpenAddPatient={() => setShowAddPatient(true)}
               onOpenAssignDoctor={(pt) => setAssigningPatient(pt)}
-              onOpenNewAppointment={() => setShowAppointment(true)}
+          onOpenNewAppointment={(patient) => openAppointmentDialog(patient)}
+              onRescheduleAppointment={openAppointmentDialog}
+              onCancelAppointment={(item) => handleUpdateAppointmentStatus(item.id, { status: 'Cancelled' })}
               onUpdateAppointmentStatus={handleUpdateAppointmentStatus}
               notify={notify}
             />
@@ -761,7 +809,7 @@ function App() {
             onSaveProfile={handleSaveHospitalProfile}
           />}
 
-          {active === 'Appointments' && renderAppointmentsPage()}
+          {(active === 'Appointments' || active === 'Incoming Appointments') && renderAppointmentsPage()}
           {active === 'Patients' && renderPatientsPage()}
           {active === 'Prescriptions' && renderPrescriptionsPage()}
           {active === 'Reports' && currentUser.role === 'doctor' && <section className="panel data-panel"><div className="panel-heading"><div><span className="section-kicker">CLINICAL DOCUMENTS</span><h3>Medical reports <span className="count-badge">{medicalReports.filter((r) => `${r.patient_name} ${r.title} ${r.report_type}`.toLowerCase().includes(query.toLowerCase())).length}</span></h3></div></div><div className="table-scroll"><table><thead><tr><th>Report</th><th>Patient</th><th>Type</th><th>Recorded</th><th>Uploaded by</th></tr></thead><tbody>{medicalReports.filter((r) => `${r.patient_name} ${r.title} ${r.report_type}`.toLowerCase().includes(query.toLowerCase())).map((r) => <tr key={r.id}><td>{r.title}</td><td>{r.patient_name}</td><td>{r.report_type}</td><td>{new Date(r.recorded_at).toLocaleDateString()}</td><td>{r.uploaded_by}</td></tr>)}</tbody></table>{!medicalReports.length && <div className="empty-state">No reports are available for your assigned or consented patients.</div>}</div></section>}
@@ -780,52 +828,59 @@ function App() {
         <div
           className="modal-backdrop"
           onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setShowAppointment(false);
+            if (event.target === event.currentTarget) { setShowAppointment(false); setEditingAppointment(null); setAppointmentPatientId(''); }
           }}
         >
           <form className="appointment-modal" onSubmit={addAppointment}>
             <div className="modal-heading">
               <div>
-                <span className="section-kicker">ADD TO YOUR SCHEDULE</span>
-                <h2>New appointment</h2>
+                <span className="section-kicker">{editingAppointment ? 'UPDATE SCHEDULE' : 'APPOINTMENT BOOKING'}</span>
+                <h2>{editingAppointment ? `Reschedule ${editingAppointment.appointment_id}` : 'Book an appointment'}</h2>
               </div>
               <button
                 type="button"
                 className="icon-button"
                 aria-label="Close dialog"
-                onClick={() => setShowAppointment(false)}
+                onClick={() => { setShowAppointment(false); setEditingAppointment(null); setAppointmentPatientId(''); }}
               >
                 <Icon name="close" />
               </button>
             </div>
             <label>
               Patient
-              <select name="patient_id" defaultValue="" required autoFocus>
+              <select name="patient_id" defaultValue={appointmentPatientId} required autoFocus disabled={Boolean(editingAppointment)}>
                 <option value="" disabled>Select a registered patient</option>
                 {patients.map((patient) => <option key={patient.id} value={patient.id}>{patient.name} · {patient.id}</option>)}
               </select>
             </label>
+            {currentUser.role === 'receptionist' && <label>Doctor<select name="doctor_id" defaultValue={editingAppointment?.doctor_id || ''} required><option value="" disabled>Select an available doctor</option>{doctors.filter((doctor) => doctor.is_available).map((doctor) => <option key={doctor.id} value={doctor.id}>{doctor.title.toLowerCase().startsWith('dr.') ? doctor.title : `Dr. ${doctor.title}`} · {doctor.specialization}</option>)}</select></label>}
             <div className="form-row">
+              <label>Appointment date<input type="date" name="date" defaultValue={editingAppointment?.date || new Date().toISOString().slice(0, 10)} min={new Date().toISOString().slice(0, 10)} required /></label>
               <label>
                 Appointment time
-                <input type="time" name="time" required />
+                <input type="time" name="time" defaultValue={editingAppointment ? toInputTime(editingAppointment.time) : ''} required />
               </label>
               <label>
                 Visit type
-                <select name="reason">
+                <select name="reason" defaultValue={editingAppointment?.visit_type || 'Consultation'}>
                   <option>Consultation</option>
                   <option>Follow-up</option>
                   <option>Annual checkup</option>
                   <option>New patient</option>
+                  <option>Urgent assessment</option>
                 </select>
               </label>
             </div>
+            <div className="form-row">
+              <label>Priority<select name="priority" defaultValue={editingAppointment?.priority || 'Normal'}><option>Normal</option><option>Urgent</option></select></label>
+              <label>Additional notes<input name="notes" defaultValue={editingAppointment?.notes || ''} placeholder="Reason for visit or scheduling notes" /></label>
+            </div>
             <div className="modal-actions">
-              <button type="button" className="cancel-button" onClick={() => setShowAppointment(false)}>
+              <button type="button" className="cancel-button" onClick={() => { setShowAppointment(false); setEditingAppointment(null); setAppointmentPatientId(''); }}>
                 Cancel
               </button>
               <button type="submit" className="soft-button" disabled={!patients.length}>
-                <Icon name="plus" size={16} /> Add appointment
+                <Icon name="plus" size={16} /> {editingAppointment ? 'Save reschedule' : 'Book appointment'}
               </button>
             </div>
           </form>
@@ -835,6 +890,7 @@ function App() {
       {showAddPatient && (
         <AddPatientModal
           doctors={currentUser.role === 'hospital' ? hospitalDoctors : doctors}
+          patients={currentUser.role === 'receptionist' ? patients : []}
           onClose={() => setShowAddPatient(false)}
           onAdd={handleAddPatient}
           context={currentUser.role === 'hospital' ? 'HOSPITAL PATIENT INTAKE' : 'FRONT DESK INTAKE'}
@@ -867,7 +923,9 @@ function App() {
         <NewConsultationModal
           patient={consultingPatient}
           medicines={medicines}
-          onClose={() => setConsultingPatient(null)}
+          appointment={appointmentWorkspace}
+          patientHistory={appointmentHistory}
+          onClose={() => { setConsultingPatient(null); setAppointmentWorkspace(null); setAppointmentHistory(null); }}
           onSave={handleSaveConsultation}
         />
       )}
