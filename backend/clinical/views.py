@@ -1,16 +1,23 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
+import re
 from json import dumps, loads
 import secrets
+import os
+from pathlib import Path
+from uuid import uuid4
+from django.conf import settings
+from django.http import HttpResponse
 from django.db import transaction
 from django.db.models import Q
 from django.http import HttpResponseNotAllowed
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
-from hospital.models import (UserProfile, Patient, DoctorAssignment, Appointment, Consultation, Medicine, Prescription, PrescriptionItem, PatientConsent, MedicalReport, HospitalOrganization, PatientRecordChunk)
+from hospital.models import (UserProfile, Patient, DoctorAssignment, Appointment, Consultation, Medicine, Prescription, PrescriptionItem, PatientConsent, MedicalReport, HospitalOrganization, PatientRecordChunk, PatientCondition, PatientAllergy, LabResult)
+from hospital.fields import _cipher
 from hospital.serializers import PatientRegistrationSerializer, AppointmentInputSerializer, AppointmentUpdateInputSerializer, ConsultationInputSerializer, PrescriptionInputSerializer
-from hospital.api.common import json_response, get_request_user, parse_body, patient_accessible_by_doctor, record_audit, patient_payload, receptionist_hospital
-from .rag import parse_document, section_chunks, embed_texts, hybrid_rank, generate_grounded_answer
+from hospital.api.common import json_response, get_request_user, parse_body, patient_accessible_by_doctor, record_audit, patient_payload, receptionist_hospital, assignment_payload, appointment_payload
+from .rag import parse_document, section_chunks, embed_texts, hybrid_rank, generate_grounded_answer, generate_clinical_summary
 
 
 def _rag_patient(patient_key):
@@ -20,6 +27,94 @@ def _rag_patient(patient_key):
 def _rag_authorized(request, patient):
     actor = get_request_user(request)
     return bool(actor and actor.role == 'doctor' and patient_accessible_by_doctor(patient, actor))
+
+
+def _store_private_report(upload):
+    upload.seek(0)
+    raw = upload.read()
+    upload.seek(0)
+    storage_key = f'{uuid4().hex}.enc'
+    root = Path(os.environ.get('MEDISYNC_PRIVATE_DOCUMENTS_DIR', str(settings.BASE_DIR / 'private_medical_records')))
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(root, 0o700)
+    target = root / storage_key
+    target.write_bytes(_cipher().encrypt(raw))
+    os.chmod(target, 0o600)
+    return storage_key
+
+
+def _prescription_item_dates(duration):
+    """Calculate an end date for unambiguous day/week durations only."""
+    start = timezone.localdate()
+    match = re.fullmatch(r'\s*(\d+)\s*(days?|weeks?)\s*', str(duration or ''), re.I)
+    if not match:
+        return start, None
+    amount = int(match.group(1))
+    days = amount * (7 if match.group(2).lower().startswith('week') else 1)
+    return start, start + timedelta(days=max(days - 1, 0))
+
+
+def _patient_clinical_context(patient):
+    today = timezone.localdate()
+    conditions = [{
+        'name': item.name, 'status': item.status, 'recorded_at': item.recorded_at.isoformat(),
+        'source_reference': f'condition:{item.id}', 'source_ref': item.source_ref,
+        'is_synthetic': patient.is_synthetic,
+    } for item in patient.documented_conditions.order_by('-recorded_at')]
+    allergies = [{
+        'substance': item.substance, 'reaction': item.reaction or 'Not recorded',
+        'severity': item.severity, 'status': item.status, 'recorded_at': item.recorded_at.isoformat(),
+        'source_reference': f'allergy:{item.id}', 'source_ref': item.source_ref,
+        'is_synthetic': patient.is_synthetic,
+    } for item in patient.documented_allergies.order_by('-recorded_at')]
+    labs = [{
+        'analyte': item.analyte, 'value': item.value, 'unit': item.unit,
+        'reference_range': item.reference_range, 'flag': item.flag,
+        'measured_at': item.measured_at.isoformat(),
+        'source_reference': f'lab:{item.id}', 'source_ref': item.source_ref,
+        'is_synthetic': patient.is_synthetic,
+    } for item in patient.lab_results.order_by('-measured_at')]
+    active_items = PrescriptionItem.objects.filter(
+        prescription__patient=patient,
+        prescription__status__in=['Pending', 'Dispensed', 'Partially Dispensed'],
+        lifecycle_status='Active',
+    ).filter(Q(start_date__isnull=True) | Q(start_date__lte=today)).filter(
+        Q(end_date__isnull=True) | Q(end_date__gte=today)
+    ).select_related('prescription', 'medicine', 'prescription__doctor').order_by('-prescription__created_at')
+    medications = [{
+        'name': item.medicine.name, 'dosage': item.dosage, 'frequency': item.frequency,
+        'duration': item.duration, 'start_date': item.start_date.isoformat() if item.start_date else None,
+        'end_date': item.end_date.isoformat() if item.end_date else None,
+        'prescription_status': item.prescription.status,
+        'lifecycle_status': item.lifecycle_status,
+        'prescription_number': item.prescription.prescription_number,
+        'source_reference': f'medication:{item.id}',
+        'prescription_reference': f'prescription:{item.prescription.prescription_number}',
+        'is_synthetic': patient.is_synthetic,
+    } for item in active_items]
+    return {
+        'conditions': conditions,
+        'allergies': allergies,
+        'lab_results': labs,
+        'active_medications': medications,
+        'allergy_information_recorded': bool(allergies) or bool(patient.allergies.strip()),
+    }
+
+
+def _create_prescription_item(prescription, medicine, item):
+    start_date, end_date = _prescription_item_dates(item.get('duration', '7 days'))
+    return PrescriptionItem.objects.create(
+        prescription=prescription,
+        medicine=medicine,
+        dosage=item.get('dosage', '1 tablet'),
+        frequency=item.get('frequency', 'Once daily'),
+        duration=item.get('duration', '7 days'),
+        quantity_prescribed=item.get('quantity_prescribed', item.get('quantity', 10)),
+        instructions=item.get('instructions', ''),
+        lifecycle_status='Active',
+        start_date=start_date,
+        end_date=end_date,
+    )
 
 
 def _index_legacy_consultations(patient):
@@ -61,12 +156,24 @@ def patient_record_ingest(request):
     except RuntimeError as exc:
         return json_response({'error':str(exc)},status=503)
     source_name = upload.name[:255] if upload else str(data.get('source_name','Clinical note'))[:255]
+    report = None
+    if upload:
+        try:
+            storage_key = _store_private_report(upload)
+            report = MedicalReport.objects.create(
+                patient=patient, uploaded_by=actor, title=source_name,
+                report_type=document_type, storage_key=storage_key,
+                recorded_at=timezone.make_aware(datetime.combine(record_date, datetime.min.time())),
+            )
+        except Exception as exc:
+            return json_response({'error': f'Could not securely store the source document: {exc}'}, status=500)
     rows=[]
     for index,(content,vector) in enumerate(zip(pieces,vectors)):
         rows.append(PatientRecordChunk(patient=patient,patient_id_tag=patient.patient_id,record_date=record_date,document_type=document_type,department=actor.department or '',attending_physician=actor.title,source_name=source_name,source_ref=str(data.get('source_ref',''))[:100],chunk_index=index,content=content,embedding=dumps(vector),created_by=actor))
     PatientRecordChunk.objects.bulk_create(rows)
     record_audit(request,'INGEST_PATIENT_RECORD','PatientRecordChunk',f'{patient.patient_id}:{len(rows)}',patient)
-    return json_response({'patient_id':patient.patient_id,'document_type':document_type,'chunks_ingested':len(rows),'source_name':source_name},status=201)
+    record_audit(request,'INGEST_PATIENT_RECORD', 'MedicalReport' if report else 'PatientRecordChunk', report.id if report else f'{patient.patient_id}:{len(rows)}', patient)
+    return json_response({'patient_id':patient.patient_id,'document_type':document_type,'chunks_ingested':len(rows),'source_name':source_name,'report_id':report.id if report else None},status=201)
 
 
 def patient_rag_query(request):
@@ -97,6 +204,140 @@ def patient_rag_query(request):
         citations.append({'id':f'S{idx}','record_date':chunk.record_date.isoformat(),'document_type':chunk.document_type,'department':chunk.department,'attending_physician':chunk.attending_physician,'source_name':chunk.source_name,'excerpt':chunk.content})
     record_audit(request,'QUERY_PATIENT_RAG','PatientRecordChunk',patient.patient_id,patient)
     return json_response({'patient_id':patient.patient_id,'answer':answer,'sources':citations},status=200)
+
+
+def patient_record_summary(request):
+    """Return a structured, cited patient summary for an authorized doctor."""
+    data = request.data if hasattr(request, 'data') else parse_body(request)
+    patient = _rag_patient(data.get('patient_id'))
+    if not patient: return json_response({'error':'Patient not found.'},status=404)
+    if not _rag_authorized(request,patient): return json_response({'error':'You do not have assigned or consented access to this patient.'},status=403)
+    try:
+        _index_legacy_consultations(patient)
+    except RuntimeError as exc:
+        return json_response({'error':str(exc)},status=503)
+    chunks=list(PatientRecordChunk.objects.filter(patient=patient,patient_id_tag=patient.patient_id).exclude(embedding='').order_by('-record_date')[:500])
+    query='Summarize the patient history, including documented diagnoses, symptoms, treatments, medications, and follow-up. Include only information supported by the records.'
+    context = _patient_clinical_context(patient)
+    references = []
+    def add_reference(source_id, record_date, record_type, source_name, excerpt, download_url=''):
+        reference = {
+            'id': str(source_id), 'record_date': str(record_date or ''),
+            'document_type': record_type, 'source_name': source_name,
+            'excerpt': str(excerpt), 'is_synthetic': patient.is_synthetic,
+        }
+        if download_url:
+            reference['download_url'] = download_url
+        references.append(reference)
+
+    for key, label, title_key in (
+        ('conditions', 'Medical condition', 'name'),
+        ('allergies', 'Allergy', 'substance'),
+        ('lab_results', 'Laboratory result', 'analyte'),
+        ('active_medications', 'Active medication', 'name'),
+    ):
+        for item in context[key]:
+            add_reference(item['source_reference'], item.get('recorded_at') or item.get('measured_at') or item.get('start_date'), label, item.get(title_key, label), json.dumps(item, ensure_ascii=False))
+
+    consultations = list(patient.consultations.select_related('doctor').order_by('-consultation_date')[:30])
+    consultation_records = []
+    for item in consultations:
+        source_id = f'consultation:{item.id}'
+        row = {
+            'source_reference': source_id,
+            'record_date': item.consultation_date.date().isoformat(),
+            'diagnosis': item.diagnosis, 'symptoms': item.symptoms,
+            'treatment': item.treatment, 'notes': item.notes, 'vitals': item.vitals,
+            'doctor': item.doctor.title, 'is_synthetic': patient.is_synthetic,
+        }
+        consultation_records.append(row)
+        add_reference(source_id, row['record_date'], 'Consultation', f'Consultation {item.id}', json.dumps(row, ensure_ascii=False, default=str))
+
+    report_records = []
+    for report in patient.reports.order_by('-recorded_at')[:30]:
+        source_id = f'report:{report.id}'
+        row = {
+            'source_reference': source_id,
+            'record_date': report.recorded_at.date().isoformat(),
+            'title': report.title, 'report_type': report.report_type,
+            'uploaded_by': report.uploaded_by.title, 'is_synthetic': patient.is_synthetic,
+        }
+        report_records.append(row)
+        add_reference(source_id, row['record_date'], 'Medical report', report.title, json.dumps(row, ensure_ascii=False), f'/api/doctor/reports/{report.id}/document/')
+
+    if patient.condition and not context['conditions']:
+        source_id = f'patient:{patient.patient_id}'
+        row = {'condition': patient.condition, 'updated_at': patient.updated_at.isoformat(), 'is_synthetic': patient.is_synthetic}
+        add_reference(source_id, patient.updated_at.date().isoformat(), 'Patient profile', 'Current condition field', json.dumps(row, ensure_ascii=False))
+    if patient.allergies and not context['allergies']:
+        source_id = f'patient-allergies:{patient.patient_id}'
+        row = {'allergy_information': patient.allergies, 'updated_at': patient.updated_at.isoformat(), 'is_synthetic': patient.is_synthetic}
+        add_reference(source_id, patient.updated_at.date().isoformat(), 'Patient profile', 'Legacy allergy field', json.dumps(row, ensure_ascii=False))
+
+    records = {
+        'is_synthetic': patient.is_synthetic,
+        'conditions': context['conditions'],
+        'active_medications': context['active_medications'],
+        'allergies': context['allergies'],
+        'allergy_information_recorded': context['allergy_information_recorded'],
+        'laboratory_results': context['lab_results'],
+        'previous_consultations': consultation_records,
+        'medical_reports': report_records,
+        'current_condition_text': patient.condition if not context['conditions'] else '',
+        'legacy_allergy_text': patient.allergies if not context['allergies'] else '',
+    }
+    try:
+        sources=[]
+        if chunks:
+            vectors=embed_texts([query])
+            if not vectors: raise RuntimeError('Embedding provider returned an incomplete result.')
+            query_vector=vectors[0]
+            for chunk in chunks: chunk.embedding=loads(chunk.embedding)
+            sources=hybrid_rank(query,query_vector,chunks)
+        for idx, chunk in enumerate(sources, 1):
+            source_id=f'S{idx}'
+            add_reference(source_id, chunk.record_date.isoformat(), chunk.document_type, chunk.source_name or f'Record chunk {chunk.id}', chunk.content)
+        records['retrieved_excerpts']=[{'source_reference':f'S{idx}','record_date':chunk.record_date.isoformat(),'document_type':chunk.document_type,'text':chunk.content} for idx,chunk in enumerate(sources,1)]
+        summary=generate_clinical_summary(patient.patient_id, records, references)
+    except RuntimeError as exc:
+        return json_response({'error':str(exc)},status=503)
+
+    # These fields are sourced directly from authorized database records so a
+    # generation error cannot invent the current conditions, medications, or labs.
+    summary['is_synthetic'] = patient.is_synthetic
+    summary['active_conditions']=[{'text':f"{row['name']} ({row['status']})",'source_references':[row['source_reference']]} for row in context['conditions'] if row['status']=='Active']
+    summary['active_medications']=[{'text':f"{row['name']} {row['dosage']} · {row['frequency']} · since {row['start_date'] or 'date not recorded'} · {row['lifecycle_status']}",'source_references':[row['source_reference']]} for row in context['active_medications']]
+    summary['allergies']=[{'text':f"{row['substance']} — reaction: {row['reaction']}; severity: {row['severity']}",'source_references':[row['source_reference']]} for row in context['allergies'] if row['status']=='Active']
+    if not summary['allergies'] and patient.allergies:
+        summary['allergies']=[{'text':patient.allergies,'source_references':[f'patient-allergies:{patient.patient_id}']}]
+    summary['previous_diagnoses']=[{'text':row['diagnosis'],'source_references':[row['source_reference']]} for row in consultation_records if row['diagnosis']]
+    summary['important_lab_findings']=[
+        {'text':f"{row['analyte']}: {row['value']} {row['unit']} ({row['flag']}; reference {row['reference_range']}) on {row['measured_at'][:10]}",'source_references':[row['source_reference']]}
+        for row in context['lab_results'] if row['flag'] not in ('Normal', 'Unknown')
+    ][:12]
+    summary['items_for_doctor_review']=[
+        {'text':f"Review {row['analyte']} result {row['value']} {row['unit']} ({row['flag']}; reference {row['reference_range']}) recorded {row['measured_at'][:10]}.",
+         'source_references':[row['source_reference']]}
+        for row in context['lab_results'] if row['flag'] not in ('Normal', 'Unknown')
+    ][:12]
+    lab_values = {}
+    for row in context['lab_results']:
+        lab_values.setdefault(row['analyte'].casefold(), {}).setdefault(row['measured_at'], set()).add(row['value'])
+    summary['conflicting_records']=[
+        {'text':f"Conflicting {analyte} values were recorded on {measured_at[:10]}: {', '.join(sorted(values))}.",
+         'source_references':[row['source_reference'] for row in context['lab_results'] if row['analyte'].casefold()==analyte and row['measured_at']==measured_at]}
+        for analyte, dated in lab_values.items()
+        for measured_at, values in dated.items() if len(values)>1
+    ]
+    missing=list(summary['missing_information'])
+    if not context['allergy_information_recorded']:
+        missing.append('No allergy information recorded.')
+    if not consultation_records and not context['lab_results'] and not report_records and not sources:
+        missing.append('No previous consultations, laboratory results, or reports are recorded.')
+    summary['missing_information']=list(dict.fromkeys(missing))
+    citations=references
+    record_audit(request,'SUMMARIZE_PATIENT_RECORD','PatientRecordChunk',patient.patient_id,patient)
+    return json_response({'patient_id':patient.patient_id,'summary':summary,'sources':citations},status=200)
 
 
 def reception_overview(request):
@@ -162,6 +403,10 @@ def patients_list_create(request):
         if not serializer.is_valid():
             return json_response({'error': serializer.errors}, status=400)
         data = serializer.validated_data
+        if req_user.role == 'receptionist':
+            # Registration staff collect demographics and contact data only.
+            for field in ('condition', 'blood_group', 'emergency_contact', 'allergies'):
+                data[field] = ''
         name = data['name'].strip()
 
         contact_match = Q()
@@ -251,7 +496,7 @@ def patient_detail(request, patient_id):
         if req_user and req_user.role in ['doctor', 'patient']:
             record_audit(request, 'READ_PATIENT_RECORD', 'Patient', patient.patient_id, patient)
         data = patient_payload(patient, req_user)
-        data['assignment_history'] = [a.to_dict() for a in patient.assignment_history.order_by('-assigned_at')]
+        data['assignment_history'] = [assignment_payload(a, req_user) for a in patient.assignment_history.order_by('-assigned_at')]
         return json_response(data)
 
     elif request.method in ['PUT', 'PATCH']:
@@ -266,7 +511,10 @@ def patient_detail(request, patient_id):
         serializer = PatientRegistrationSerializer(data=data, partial=True)
         if not serializer.is_valid():
             return json_response({'error': serializer.errors}, status=400)
-        editable = ['name', 'age', 'gender', 'phone', 'email', 'address'] if req_user.role == 'patient' else ['name', 'age', 'gender', 'phone', 'email', 'address', 'condition', 'blood_group', 'emergency_contact', 'allergies']
+        if req_user.role == 'patient' or req_user.role == 'receptionist':
+            editable = ['name', 'age', 'gender', 'phone', 'email', 'address']
+        else:
+            editable = ['name', 'age', 'gender', 'phone', 'email', 'address', 'condition', 'blood_group', 'emergency_contact', 'allergies']
         for field, value in serializer.validated_data.items():
             if field in editable:
                 setattr(patient, field, value)
@@ -326,7 +574,7 @@ def patient_assign_doctor(request, patient_id):
     return json_response({
         'message': f"Successfully assigned {patient.name} to {doctor.title}",
         'patient': patient_payload(patient, req_user),
-        'assignment': assignment.to_dict()
+        'assignment': assignment_payload(assignment, req_user)
     })
 
 
@@ -365,7 +613,7 @@ def appointments_list_create(request):
                 pass
 
         qs = qs.order_by('-date', 'time')
-        return json_response([a.to_dict() for a in qs])
+        return json_response([appointment_payload(a, req_user) for a in qs])
 
     elif request.method == 'POST':
         serializer = AppointmentInputSerializer(data=parse_body(request))
@@ -414,7 +662,7 @@ def appointments_list_create(request):
             notes=data.get('notes', ''),
         )
         record_audit(request, 'BOOK_APPOINTMENT', 'Appointment', appointment.appointment_code, patient)
-        return json_response(appointment.to_dict(), status=201)
+        return json_response(appointment_payload(appointment, req_user), status=201)
 
     return HttpResponseNotAllowed(['GET', 'POST'])
 
@@ -441,6 +689,7 @@ def appointment_update_status(request, appt_id):
         if appointment.status not in ['Scheduled', 'Confirmed']:
             return json_response({'error': 'This appointment cannot be started in its current status.'}, status=409)
         appointment.status = 'In Progress'
+        appointment.started_at = timezone.now()
     elif req_user.role == 'receptionist':
         hospital = receptionist_hospital(req_user)
         if not hospital or appointment.patient.hospital_id != hospital.id:
@@ -471,7 +720,7 @@ def appointment_update_status(request, appt_id):
     appointment.save()
     record_audit(request, 'UPDATE_APPOINTMENT_STATUS', 'Appointment', appointment.appointment_code, appointment.patient)
 
-    return json_response(appointment.to_dict())
+    return json_response(appointment_payload(appointment, req_user))
 
 
 def doctor_dashboard(request):
@@ -536,10 +785,11 @@ def doctor_patient_history(request, patient_id):
 
     return json_response({
         'patient': patient.to_dict(),
+        **_patient_clinical_context(patient),
         'consultations': [c.to_dict() for c in consultations],
         'prescriptions': [p.to_dict() for p in prescriptions],
         'appointments': [a.to_dict() for a in appointments],
-        'reports': [{'id': r.id, 'title': r.title, 'report_type': r.report_type, 'recorded_at': r.recorded_at.isoformat(), 'uploaded_by': r.uploaded_by.title} for r in reports],
+        'reports': [{'id': r.id, 'title': r.title, 'report_type': r.report_type, 'recorded_at': r.recorded_at.isoformat(), 'uploaded_by': r.uploaded_by.title, 'document_url': f'/api/doctor/reports/{r.id}/document/'} for r in reports],
     })
 
 
@@ -559,6 +809,29 @@ def doctor_reports(request):
         record_audit(request, 'READ_MEDICAL_REPORT', 'MedicalReport', report.id, report.patient)
         result.append({'id': report.id, 'patient_id': report.patient.patient_id, 'patient_name': report.patient.name, 'title': report.title, 'report_type': report.report_type, 'recorded_at': report.recorded_at.isoformat(), 'uploaded_by': report.uploaded_by.title})
     return json_response(result)
+
+
+def doctor_report_document(request, report_id):
+    report = MedicalReport.objects.select_related('patient').filter(id=report_id).first()
+    if not report:
+        return json_response({'error': 'Medical report not found.'}, status=404)
+    doctor = get_request_user(request)
+    if doctor.role != 'doctor' or not patient_accessible_by_doctor(report.patient, doctor):
+        return json_response({'error': 'You do not have assigned or consented access to this patient.'}, status=403)
+    root = Path(os.environ.get('MEDISYNC_PRIVATE_DOCUMENTS_DIR', str(settings.BASE_DIR / 'private_medical_records'))).resolve()
+    target = (root / Path(report.storage_key).name).resolve()
+    if target.parent != root or not target.is_file():
+        return json_response({'error': 'The original document is unavailable.'}, status=404)
+    try:
+        raw = _cipher().decrypt(target.read_bytes())
+    except Exception:
+        return json_response({'error': 'The original document could not be decrypted.'}, status=500)
+    import mimetypes
+    response = HttpResponse(raw, content_type=mimetypes.guess_type(report.title)[0] or 'application/octet-stream')
+    response['Content-Disposition'] = f'inline; filename="{Path(report.title).name.replace(chr(34), "")}"'
+    response['X-Content-Type-Options'] = 'nosniff'
+    record_audit(request, 'READ_MEDICAL_REPORT_DOCUMENT', 'MedicalReport', report.id, report.patient)
+    return response
 
 
 @csrf_exempt
@@ -671,6 +944,13 @@ def doctor_create_consultation(request):
         notes=data.get('notes', ''),
         vitals=data.get('vitals', {}),
     )
+    PatientCondition.objects.create(
+        patient=patient,
+        name=diagnosis,
+        status='Active',
+        recorded_at=consultation.consultation_date,
+        source_ref=f'consultation:{consultation.id}',
+    )
     record_audit(request, 'CREATE_CONSULTATION', 'Consultation', consultation.id, patient)
 
     # If prescriptions attached, create them
@@ -689,15 +969,7 @@ def doctor_create_consultation(request):
         )
 
         for medicine, item in medication_items:
-            PrescriptionItem.objects.create(
-                prescription=created_prescription,
-                medicine=medicine,
-                dosage=item.get('dosage', '1 tablet'),
-                frequency=item.get('frequency', 'Once daily'),
-                duration=item.get('duration', '7 days'),
-                quantity_prescribed=item.get('quantity_prescribed', item.get('quantity', 10)),
-                instructions=item.get('instructions', '')
-            )
+            _create_prescription_item(created_prescription, medicine, item)
 
     if appointment:
         appointment.status = 'Completed'
@@ -767,16 +1039,29 @@ def doctor_prescriptions_list_create(request):
         record_audit(request, 'CREATE_PRESCRIPTION', 'Prescription', rx.id, patient)
 
         for medicine, item in resolved_items:
-            PrescriptionItem.objects.create(
-                prescription=rx,
-                medicine=medicine,
-                dosage=item.get('dosage', '1 tablet'),
-                frequency=item.get('frequency', 'Once daily'),
-                duration=item.get('duration', '7 days'),
-                quantity_prescribed=item.get('quantity_prescribed', item.get('quantity', 10)),
-                instructions=item.get('instructions', '')
-            )
+            _create_prescription_item(rx, medicine, item)
 
         return json_response(rx.to_dict(), status=201)
+
+    elif request.method == 'PATCH':
+        doctor = get_request_user(request)
+        data = parse_body(request)
+        item = PrescriptionItem.objects.select_related('prescription', 'prescription__patient').filter(id=data.get('item_id')).first()
+        if not item:
+            return json_response({'error': 'Prescription item not found.'}, status=404)
+        if not patient_accessible_by_doctor(item.prescription.patient, doctor):
+            return json_response({'error': 'You do not have assigned or consented access to this patient.'}, status=403)
+        status = data.get('lifecycle_status')
+        if status not in ('Active', 'Discontinued', 'Historical'):
+            return json_response({'error': 'lifecycle_status must be Active, Discontinued, or Historical.'}, status=400)
+        item.lifecycle_status = status
+        if status == 'Active':
+            item.start_date = timezone.localdate()
+            item.end_date = None
+        elif status == 'Discontinued':
+            item.end_date = timezone.localdate()
+        item.save(update_fields=['lifecycle_status', 'start_date', 'end_date'])
+        record_audit(request, 'UPDATE_PRESCRIPTION_LIFECYCLE', 'PrescriptionItem', item.id, item.prescription.patient)
+        return json_response(item.to_dict())
 
     return HttpResponseNotAllowed(['GET', 'POST'])

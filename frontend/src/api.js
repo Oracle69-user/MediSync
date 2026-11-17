@@ -91,6 +91,16 @@ export const api = {
   getAssignedPatients: (q = '') => request(`/doctor/assigned-patients/${query(q ? { q } : {})}`),
   getPatientHistory: (patientId) => request(`/doctor/patients/${encodeURIComponent(patientId)}/history/`),
   createConsultation: (data) => request('/doctor/consultations/', 'POST', data),
+  getPatientSummary: async (patientId) => {
+    const result = await request('/records/summary/', 'POST', { patient_id: patientId });
+    return { ...(result.summary || {}), source_references: result.sources || result.summary?.source_references || [] };
+  },
+  openReportDocument: async (url) => {
+    const response = await fetch(`${API_BASE}${url}`, { headers: { ...(sessionStorage.getItem(ACCESS_KEY) ? { Authorization: `Bearer ${sessionStorage.getItem(ACCESS_KEY)}` } : {}) } });
+    if (!response.ok) throw new Error(`Could not open report (${response.status}).`);
+    const blob = await response.blob();
+    window.open(URL.createObjectURL(blob), '_blank', 'noopener,noreferrer');
+  },
   getPrescriptions: (params = {}) => request(`/doctor/prescriptions/${query(params)}`),
   getPharmacyDashboard: () => request('/pharmacy/dashboard/'),
   getPharmacyCommerce: () => request('/pharmacy/commerce/'),

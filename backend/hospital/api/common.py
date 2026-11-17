@@ -60,5 +60,20 @@ def patient_payload(patient, profile):
     if profile and profile.role == 'receptionist':
         for field in ('address', 'condition', 'blood_group', 'emergency_contact', 'allergies'):
             payload.pop(field, None)
-        payload['condition'] = '—'
+    return payload
+
+
+def assignment_payload(assignment, profile):
+    payload = assignment.to_dict()
+    if profile and profile.role == 'receptionist':
+        payload.pop('notes', None)
+    return payload
+
+
+def appointment_payload(appointment, profile):
+    payload = appointment.to_dict()
+    if profile and profile.role == 'receptionist':
+        # Reception needs scheduling data only; free-text appointment notes can
+        # contain clinical details and stay out of every receptionist response.
+        payload.pop('notes', None)
     return payload

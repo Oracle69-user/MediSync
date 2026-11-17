@@ -281,6 +281,21 @@ function App() {
     }
   };
 
+  const handleStartConsultation = async (patient) => {
+    try {
+      const appointment = await api.createAppointment({
+        patient_id: patient.id,
+        doctor_id: currentUser.id,
+        date: new Date().toISOString().slice(0, 10),
+        time: new Date().toTimeString().slice(0, 5),
+        reason: 'Consultation',
+      });
+      await handleStartAppointment(appointment);
+    } catch (err) {
+      setApiError(err.message || 'Could not start a consultation for this patient.');
+    }
+  };
+
   // Consultation Submission
   const handleSaveConsultation = async (consultationData) => {
     try {
@@ -790,7 +805,7 @@ function App() {
               appointments={appointments}
               query={query}
               onOpenMedicalHistory={(pId) => setHistoryPatientId(pId)}
-              onOpenNewConsultation={(pt) => setConsultingPatient(pt)}
+              onOpenNewConsultation={handleStartConsultation}
               onOpenNewAppointment={() => openAppointmentDialog()}
               onStartAppointment={handleStartAppointment}
               notify={notify}
@@ -966,7 +981,7 @@ function App() {
           onClose={() => setHistoryPatientId(null)}
           onStartConsultation={(pt) => {
             setHistoryPatientId(null);
-            setConsultingPatient(pt);
+            handleStartConsultation(pt);
           }}
         />
       )}

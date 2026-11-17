@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Icon, Avatar } from './common';
+import { api } from '../api';
 
 export function NewConsultationModal({ patient, medicines = [], appointment = null, patientHistory = null, onClose, onSave }) {
   const [symptoms, setSymptoms] = useState('');
@@ -17,6 +18,21 @@ export function NewConsultationModal({ patient, medicines = [], appointment = nu
   const [prescriptionNotes, setPrescriptionNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [clinicalSummary, setClinicalSummary] = useState(null);
+  const [summaryLoading, setSummaryLoading] = useState(false);
+  const [summaryError, setSummaryError] = useState('');
+
+  useEffect(() => {
+    if (!patient?.id || !appointment) return;
+    let mounted = true;
+    setSummaryLoading(true);
+    setSummaryError('');
+    api.getPatientSummary(patient.id)
+      .then((summary) => { if (mounted) setClinicalSummary(summary); })
+      .catch((err) => { if (mounted) setSummaryError(err.message || 'Could not load the AI history summary.'); })
+      .finally(() => { if (mounted) setSummaryLoading(false); });
+    return () => { mounted = false; };
+  }, [patient?.id, appointment?.id]);
 
   if (!patient) return null;
 
@@ -95,7 +111,25 @@ export function NewConsultationModal({ patient, medicines = [], appointment = nu
         </div>
 
         {appointment && <section className="appointment-history-context" aria-label="Patient clinical history">
-          <h3>Available medical history</h3>
+          <h3>Previous details &amp; reports · AI clinical highlights</h3>
+          {summaryLoading && <p role="status">Retrieving patient history and preparing a cited summary…</p>}
+          {summaryError && <p role="alert" style={{ color: '#b34a42' }}>{summaryError}</p>}
+          {clinicalSummary && <>
+            {clinicalSummary.is_synthetic && <p role="note"><strong>SYNTHETIC / FICTIONAL TEST PATIENT.</strong> All medical information below is demonstration data.</p>}
+            {clinicalSummary.requires_doctor_review && <p><strong>For clinician review.</strong> This summary supports review and does not diagnose or prescribe.</p>}
+            {clinicalSummary.missing_information?.map((item, i) => <p key={`missing-${i}`}>{typeof item === 'string' ? item : item.text}</p>)}
+            {['relevant_medical_history', 'historical_changes', 'important_clinical_highlights', 'important_lab_findings', 'items_for_doctor_review'].map((field) => clinicalSummary[field]?.length > 0 && <div key={field}>
+              <strong>{field.replaceAll('_', ' ')}</strong>
+              {clinicalSummary[field].slice(0, 5).map((finding, i) => <p key={`${field}-${i}`}>{finding.text || String(finding)} {finding.source_references?.map((ref) => {
+                const source = clinicalSummary.source_references?.find((row) => row.id === ref);
+                return source ? <small key={ref}> · {source.record_date || 'Date not recorded'} · {source.source_name}{source.download_url && <> · <button type="button" className="text-button" onClick={() => api.openReportDocument(source.download_url).catch((err) => setSummaryError(err.message))}>Open original report</button></>}</small> : null;
+              })}</p>)}
+            </div>)}
+            <div><strong>Current conditions</strong>{clinicalSummary.active_conditions?.length ? clinicalSummary.active_conditions.map((row, i) => <p key={i}>{row.text}</p>) : <p>No active conditions recorded.</p>}</div>
+            <div><strong>Active prescriptions</strong>{clinicalSummary.active_medications?.length ? clinicalSummary.active_medications.map((row, i) => <p key={i}>{row.text}</p>) : <p>No active prescriptions recorded.</p>}</div>
+            <div><strong>Allergies</strong>{clinicalSummary.allergies?.length ? clinicalSummary.allergies.map((row, i) => <p key={i}>{row.text}</p>) : <p>No allergy information recorded.</p>}</div>
+          </>}
+          <h3>Supporting history</h3>
           <div className="appointment-history-columns">
             <div><strong>Previous consultations</strong>{patientHistory?.consultations?.length ? patientHistory.consultations.slice(0, 3).map((item) => <p key={item.id}>{item.formatted_date} · {item.diagnosis}</p>) : <p>No previous consultations.</p>}</div>
             <div><strong>Previous prescriptions</strong>{patientHistory?.prescriptions?.length ? patientHistory.prescriptions.slice(0, 3).map((item) => <p key={item.id}>{item.prescription_number} · {item.items?.map((line) => line.medicine_name).join(', ')}</p>) : <p>No previous prescriptions.</p>}</div>
