@@ -11,6 +11,10 @@ Implements:
   - Stock movement log
 """
 import secrets
+import csv
+import io
+from datetime import datetime
+from django.http import HttpResponse
 from decimal import Decimal
 from datetime import timedelta
 
@@ -23,7 +27,9 @@ from django.views.decorators.csrf import csrf_exempt
 
 from hospital.models import (
     UserProfile, Medicine, MedicineBatch, StockTransaction,
-    Prescription, PrescriptionItem, Supplier, InventoryAlert, ReorderRule
+    Prescription, PrescriptionItem, Supplier, InventoryAlert, ReorderRule,
+    MedicineOrder, MedicineOrderItem, MedicinePurchase, MedicinePurchaseItem,
+    Patient, Pharmacy
 )
 from hospital.serializers import MedicineSerializer
 from hospital.api.common import json_response, get_request_user, parse_body, record_audit
@@ -138,6 +144,152 @@ def pharmacy_dashboard(request):
         'warning_alerts': warning_alerts,
         'recent_transactions': [t.to_dict() for t in recent_transactions],
     })
+
+
+def pharmacy_pos_inventory(request):
+    """Only active, sellable inventory should be exposed to the POS catalog."""
+    today = timezone.localdate()
+    qs = Medicine.objects.filter(stock__gt=0, expiry_date__gte=today).order_by('name')
+    return json_response([m.to_dict() for m in qs])
+
+
+def pharmacy_customers(request):
+    """Minimal customer picker fields for POS; do not expose clinical details."""
+    return json_response([{'id': p.id, 'patient_id': p.patient_id, 'name': p.name} for p in Patient.objects.only('id','patient_id','name').order_by('name')[:500]])
+
+
+def pharmacy_commerce(request):
+    """Return persisted pharmacy orders, purchase receipts, customers, and cash totals."""
+    req_user, err = _require_pharmacist(request)
+    if err:
+        return err
+    orders = MedicineOrder.objects.select_related('patient', 'prescription').prefetch_related('items__medicine').order_by('-created_at')[:100]
+    purchases = MedicinePurchase.objects.select_related('created_by').prefetch_related('items__medicine').order_by('-created_at')[:100]
+    order_data = []
+    for order in orders:
+        amount = sum((item.unit_price * item.quantity for item in order.items.all()), Decimal('0'))
+        order_data.append({'id': order.id, 'invoice': order.bill_number or f'INV-{order.id:05d}', 'customer': order.customer_name or (order.patient.name if order.patient_id else 'Walk-in customer'), 'payment_method':order.payment_method, 'amount': float(order.total or amount), 'status': order.status, 'created_at': order.created_at.isoformat(), 'items': [{'name': i.medicine.name, 'quantity': i.quantity, 'unit_price': float(i.unit_price)} for i in order.items.all()]})
+    purchase_data = []
+    for purchase in purchases:
+        purchase_data.append({'id': purchase.id, 'reference': purchase.reference, 'supplier': purchase.supplier, 'status': purchase.status, 'created_at': purchase.created_at.isoformat(), 'total': float(sum((item.unit_cost * item.quantity for item in purchase.items.all()), Decimal('0'))), 'items': [{'name': i.medicine.name, 'quantity': i.quantity, 'unit_cost': float(i.unit_cost)} for i in purchase.items.all()]})
+    today = timezone.localdate()
+    today_orders = [o for o in order_data if timezone.localtime(next(x.created_at for x in orders if x.id == o['id'])).date() == today]
+    return json_response({'orders': order_data, 'purchases': purchase_data, 'customer_count': Patient.objects.count(), 'today_sales': sum(o['amount'] for o in today_orders if o['status'] in ['Paid', 'Fulfilled']), 'today_bills': len(today_orders), 'cash_drawer': sum(o['amount'] for o in today_orders if o['status'] == 'Paid' and next(x.payment_method for x in orders if x.id == o['id']) == 'Cash'), 'monthly_sales': sum(o['amount'] for o in order_data if o['status'] in ['Paid', 'Fulfilled'])})
+
+
+IMPORT_HEADERS = ['medicineName','genericName','batchNumber','expiryDate','category','purchasePrice','sellingPrice','quantity','minStockLevel','supplierName']
+
+
+def import_template(request):
+    response = HttpResponse(','.join(IMPORT_HEADERS) + '\n', content_type='text/csv')
+    response['Content-Disposition'] = 'attachment; filename="medisync-stock-template.csv"'
+    return response
+
+
+@csrf_exempt
+def import_stock(request):
+    pharmacist, err = _require_pharmacist(request)
+    if err: return err
+    uploaded = request.FILES.get('file')
+    if not uploaded: return json_response({'error':'Choose an .xlsx, .xls, or .csv file.'}, status=400)
+    name = uploaded.name.lower()
+    try:
+        if name.endswith('.csv'):
+            rows = list(csv.reader(io.StringIO(uploaded.read().decode('utf-8-sig'))))
+        elif name.endswith('.xlsx'):
+            from openpyxl import load_workbook
+            rows = list(load_workbook(uploaded, read_only=True, data_only=True).active.values)
+        elif name.endswith('.xls'):
+            import xlrd
+            book = xlrd.open_workbook(file_contents=uploaded.read())
+            rows = list(book.sheet_by_index(0).get_rows())
+            rows = [[c.value for c in row] for row in rows]
+        else: return json_response({'error':'Only .xlsx, .xls, and .csv files are supported.'}, status=400)
+    except Exception as exc:
+        return json_response({'error':f'Could not read file: {exc}'}, status=400)
+    if not rows or [str(v).strip() for v in rows[0]] != IMPORT_HEADERS:
+        return json_response({'error':'Header row must exactly match the supplied template.', 'expected_headers':IMPORT_HEADERS}, status=400)
+    errors, parsed = [], []
+    for row_num, raw in enumerate(rows[1:], 2):
+        row = dict(zip(IMPORT_HEADERS, list(raw) + [''] * (10-len(raw))))
+        try:
+            required = ['medicineName','batchNumber','expiryDate','category','purchasePrice','sellingPrice','quantity','minStockLevel']
+            missing = [key for key in required if str(row[key]).strip() == '']
+            if missing: raise ValueError('Missing required: ' + ', '.join(missing))
+            expiry = row['expiryDate']
+            if isinstance(expiry, datetime): expiry = expiry.date()
+            elif not hasattr(expiry, 'isoformat'): expiry = datetime.strptime(str(expiry).strip(), '%Y-%m-%d').date()
+            purchase, selling = Decimal(str(row['purchasePrice'])), Decimal(str(row['sellingPrice']))
+            qty, minimum = int(row['quantity']), int(row['minStockLevel'])
+            if purchase < 0 or selling < 0 or qty <= 0 or minimum < 0: raise ValueError('Prices must be nonnegative; quantity positive; minimum nonnegative.')
+            parsed.append((row_num,row,expiry,purchase,selling,qty,minimum))
+        except Exception as exc: errors.append({'row':row_num,'error':str(exc)})
+    if errors: return json_response({'imported':0,'errors':errors}, status=400)
+    pharmacy = Pharmacy.objects.filter(is_active=True).first()
+    if not pharmacy: return json_response({'error':'Create an active pharmacy record before importing stock.'}, status=400)
+    reference = f'XLS-{timezone.now():%Y%m%d%H%M%S}-{secrets.token_hex(3).upper()}'
+    with transaction.atomic():
+        purchase_record = MedicinePurchase.objects.create(pharmacy=pharmacy,created_by=pharmacist,reference=reference,supplier='Excel stock import',status='Received',received_at=timezone.now())
+        for _,r,expiry,cost,price,qty,minimum in parsed:
+            med = Medicine.objects.filter(name__iexact=str(r['medicineName']).strip(), batch_number=str(r['batchNumber']).strip()).first()
+            if med:
+                med.stock += qty; med.unit_price=price; med.expiry_date=expiry; med.category=str(r['category']).strip(); med.min_threshold=minimum; med.supplier=str(r['supplierName']).strip(); med.detail=str(r['genericName']).strip(); med.save()
+            else:
+                med = Medicine.objects.create(name=str(r['medicineName']).strip(),category=str(r['category']).strip(),detail=str(r['genericName']).strip(),batch_number=str(r['batchNumber']).strip(),expiry_date=expiry,unit_price=price,stock=qty,min_threshold=minimum,supplier=str(r['supplierName']).strip())
+            MedicinePurchaseItem.objects.create(purchase=purchase_record,medicine=med,quantity=qty,unit_cost=cost)
+            StockTransaction.objects.create(medicine=med,transaction_type='RESTOCK',quantity_changed=qty,balance_after=med.stock,user=pharmacist,reference=reference,notes='Imported from standardized stock file')
+    record_audit(request,'IMPORT_STOCK','MedicinePurchase',reference)
+    return json_response({'reference':reference,'imported':len(parsed),'errors':[]}, status=201)
+
+
+def pharmacy_checkout(request):
+    staff, err = _require_pharmacist(request)
+    if err: return err
+    if request.method != 'POST': return HttpResponseNotAllowed(['POST'])
+    data = parse_body(request)
+    lines = data.get('items') or []
+    patient = Patient.objects.filter(id=data.get('customer_id')).first() if data.get('customer_id') else None
+    method = data.get('payment_method')
+    if method not in ['Cash','Card','Online','Credit/Due']: return json_response({'error':'Invalid payment method.'},status=400)
+    if not lines: return json_response({'error':'Cart is empty.'},status=400)
+    pharmacy=Pharmacy.objects.filter(is_active=True).first()
+    if not pharmacy: return json_response({'error':'No active pharmacy configured.'},status=400)
+    try:
+        discount=Decimal(str(data.get('discount',0))); tax_rate=Decimal(str(data.get('tax_rate',0)))
+        if discount < 0 or tax_rate < 0: raise ValueError()
+    except Exception: return json_response({'error':'Discount and tax must be nonnegative numbers.'},status=400)
+    with transaction.atomic():
+        invoice=MedicineOrder.objects.create(patient=patient,customer_name=str(data.get('customer_name','')).strip()[:150],pharmacy=pharmacy,status='Pending',bill_number=f'MS-{timezone.now():%Y%m%d}-{secrets.token_hex(4).upper()}',payment_method=method,cashier=staff)
+        subtotal=Decimal('0'); profit=Decimal('0'); today=timezone.now().date()
+        try:
+            for line in lines:
+                med=Medicine.objects.select_for_update().filter(id=line.get('medicine_id')).first()
+                qty=int(line.get('quantity',0))
+                if not med or qty < 1 or med.stock < qty: raise ValueError(f'{getattr(med,"name","Medicine")} has insufficient available stock.')
+                batches=list(MedicineBatch.objects.select_for_update().filter(medicine=med,status='active',expiry_date__gte=today,quantity_on_hand__gt=0).order_by('expiry_date'))
+                remaining=qty; weighted_cost=Decimal('0')
+                for batch in batches:
+                    take=min(remaining,batch.quantity_on_hand)
+                    if take:
+                        batch.quantity_on_hand-=take
+                        if not batch.quantity_on_hand: batch.status='depleted'
+                        batch.save(update_fields=['quantity_on_hand','status'])
+                        weighted_cost += batch.unit_cost*take; remaining-=take
+                    if not remaining: break
+                if remaining: weighted_cost += Decimal(str(med.unit_price))*remaining
+                med.stock-=qty; med.save(update_fields=['stock','updated_at'])
+                unit=Decimal(str(med.unit_price)); line_total=unit*qty
+                subtotal+=line_total; profit+=line_total-weighted_cost
+                MedicineOrderItem.objects.create(order=invoice,medicine=med,quantity=qty,unit_price=unit,purchase_price=(weighted_cost/qty).quantize(Decimal('.01')))
+                StockTransaction.objects.create(medicine=med,transaction_type='DISPENSED',quantity_changed=-qty,balance_after=med.stock,user=staff,reference=invoice.bill_number,notes='POS sale')
+                _trigger_stock_alerts(med)
+            discount=min(discount,subtotal); taxable=subtotal-discount; tax=(taxable*tax_rate/100).quantize(Decimal('.01')); total=taxable+tax
+            invoice.subtotal=subtotal; invoice.discount=discount; invoice.tax=tax; invoice.total=total; invoice.due_amount=total if method=='Credit/Due' else Decimal('0'); invoice.status='Pending' if method=='Credit/Due' else 'Paid'; invoice.save()
+        except (ValueError,TypeError,ArithmeticError) as exc:
+            transaction.set_rollback(True)
+            return json_response({'error':str(exc)},status=400)
+    record_audit(request,'POS_CHECKOUT','MedicineOrder',invoice.bill_number,patient)
+    return json_response({'bill_number':invoice.bill_number,'created_at':invoice.created_at.isoformat(),'customer':invoice.customer_name or (patient.name if patient else 'Walk-in customer'),'payment_method':method,'status':invoice.status,'subtotal':float(subtotal),'discount':float(discount),'tax':float(tax),'total':float(total),'profit':float(profit),'items':[{'name':i.medicine.name,'quantity':i.quantity,'unit_price':float(i.unit_price),'line_total':float(i.unit_price*i.quantity)} for i in invoice.items.select_related('medicine')]},status=201)
 
 
 # ─────────────────────────────────────────────────────────────────────────────

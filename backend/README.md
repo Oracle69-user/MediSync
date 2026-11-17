@@ -61,3 +61,12 @@ python manage.py check
 python manage.py makemigrations --check --dry-run
 python manage.py test hospital
 ```
+# Patient record RAG
+
+Doctor-only endpoints are available at `POST /api/records/ingest/` and `POST /api/query/patient-rag/`. Both require JWT authentication and verify the doctor has an active assignment, qualifying appointment, or unrevoked consent for the requested patient. Audit events are written for ingestion and query. Clinical chunk text and dense vectors use the existing `EncryptedTextField`; the patient foreign key and denormalized patient identifier are both applied as retrieval filters.
+
+Ingestion accepts text/Markdown/CSV, EMR JSON, or PDF (requires `pypdf`, included in requirements). Multipart fields are `patient_id`, `record_date` (`YYYY-MM-DD`), `document_type`, optional `source_ref`, and `file`; JSON requests may provide `text` instead of `file`. Existing consultations are indexed lazily on first authorized query. Clinical sections are preserved when splitting chunks. Files are limited to 12 MB and extracted text to 200,000 characters.
+
+Embeddings and generation use configurable local Ollama by default. Set `MEDISYNC_RAG_EMBEDDING_PROVIDER=ollama`, `MEDISYNC_RAG_EMBEDDING_MODEL`, `MEDISYNC_RAG_LLM_PROVIDER=ollama`, `MEDISYNC_RAG_LLM_MODEL`, and `MEDISYNC_OLLAMA_URL`. For OpenAI-compatible services use provider `openai`, `OPENAI_API_KEY`, optional `MEDISYNC_OPENAI_BASE_URL`, and the corresponding model variables. Do not send PHI to a third-party endpoint without the organization’s approval and applicable data-processing safeguards. No external AI call is made unless an authenticated doctor invokes these endpoints.
+
+Retrieval combines patient-filtered cosine similarity and BM25-style exact-term scoring, followed by lexical relevance ordering. Generation receives only the selected sources, must cite source IDs, and is rejected to a safe review message if citations or dosage quantities fail validation. This is a clinician-support summary, not an autonomous diagnosis or treatment recommendation.

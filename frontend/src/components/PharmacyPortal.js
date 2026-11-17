@@ -1,14 +1,20 @@
 import React, { useState } from 'react';
 import { Icon, Status, EmptyState } from './common';
+import { StockImport } from './StockImport';
 
 export function PharmacyPortal({
   dashboard,
+  currentUser,
   medicines = [],
   prescriptions = [],
   alerts = [],
   batches = [],
   suppliers = [],
   transactions = [],
+  orders = [],
+  purchases = [],
+  commerce = {},
+  patients = [],
   query = '',
   onOpenAddMedicine,
   onOpenRestock,
@@ -18,8 +24,15 @@ export function PharmacyPortal({
   onResolveAlert,
   onRunScan,
   notify,
+  theme,
+  activeView = 'Dashboard', onOpenPOS = () => {}, onCheckout, onImportStock,
 }) {
   const [subTab, setSubTab] = useState('inventory');
+  const view=activeView;
+  React.useEffect(() => {
+    const tabs = { Inventory: 'inventory', 'POS / Sales': 'prescriptions', 'Purchase / Vendors': 'inventory', 'Customers / Due': 'customers', Reports: 'movements', 'Cash Management': 'cash', 'Users & Settings': 'settings', Dashboard: 'inventory' };
+    setSubTab(tabs[activeView] || 'inventory');
+  }, [activeView]);
   const [categoryFilter, setCategoryFilter] = useState('All');
   const [statusFilter, setStatusFilter] = useState('All');
   const [rxStatusFilter, setRxStatusFilter] = useState('All');
@@ -106,9 +119,20 @@ export function PharmacyPortal({
   const criticalAlerts = alerts.filter(a => !a.is_resolved && a.severity === 'CRITICAL').length;
   const warningAlerts  = alerts.filter(a => !a.is_resolved && a.severity === 'WARNING').length;
   const pendingRxCount = prescriptions.filter(p => p.status === 'Pending').length;
+  const lowItems = medicines.filter(m => m.stock <= m.min_threshold);
+  const expiryCount = medicines.filter(m => m.is_nearing_expiry || m.is_expired).length;
+  const stockWorth = medicines.reduce((sum, m) => sum + (Number(m.stock) * Number(m.unit_price || 0)), 0);
+  const categoryTotals = medicines.reduce((acc, m) => { const key = m.category || 'Other'; acc[key] = (acc[key] || 0) + Number(m.stock || 0); return acc; }, {});
+  const chartValues = [28, 46, 35, 62, 48, 78, 58, 86, 67, 92, 73, 100];
 
   return (
     <>
+      {view === 'Dashboard' && <section className="pharm-welcome"><div><span className="pharm-eyebrow">PHARMACY OPEN <i/> LIVE INVENTORY</span><h2>Good evening, {currentUser?.title || 'there'}</h2><p>Here is your pharmacy’s operational summary for today.</p></div><button className="pharm-primary" onClick={onOpenAddMedicine}><Icon name="plus" size={15}/> Add medication</button></section>}
+      {view === 'Dashboard' && <section className="pharm-kpis">
+        {[["Today's sales",'Rs. 0.00','Today’s revenue','mint'],['Total profit','Not available','Profit unavailable','sky'],["Today's bills",'0','Invoices generated today','blue'],['Inventory value',`Rs. ${stockWorth.toLocaleString('en-IN')}`,'Current stock value','mint'],['Low stock',String(lowItems.length),'Items below minimum','amber'],['Expiring soon',String(expiryCount),'Needs review','rose'],['Customers',String(dashboard?.total_customers || 0),'Registered customers','violet']].map(([label,value,sub,tone])=><article className="pharm-kpi" key={label}><span className={`pharm-kpi-icon ${tone}`}><Icon name={label.includes('stock')?'alertCircle':label.includes('Expir')?'calendar':label.includes('Customers')?'users':'pulse'} size={16}/></span><small>{label}</small><strong>{value}</strong><span>{sub}</span></article>)}
+      </section>}
+      {view === 'Dashboard' && <section className="pharm-analytics"><article className="pharm-panel revenue-panel"><div className="pharm-panel-head"><div><h3>Revenue trend</h3><p>Sales performance over the last 12 months</p></div><select aria-label="Revenue period"><option>This year</option><option>This month</option></select></div><div className="revenue-chart"><div className="chart-y"><span>Rs. 80k</span><span>Rs. 60k</span><span>Rs. 40k</span><span>Rs. 20k</span><span>Rs. 0</span></div><div className="chart-bars">{chartValues.map((v,i)=><div key={i}><i style={{height:`${v}%`}}/><small>{['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][i]}</small></div>)}</div></div></article><article className="pharm-panel categories-panel"><div className="pharm-panel-head"><div><h3>Stock by category</h3><p>Current inventory distribution</p></div><span className="category-count">{Object.keys(categoryTotals).length} categories</span></div><div className="donut-wrap"><div className="stock-donut"><div><strong>{medicines.length}</strong><small>medicines</small></div></div><div className="category-legend">{Object.entries(categoryTotals).slice(0,5).map(([name,value],i)=><div key={name}><i className={`legend-${i}`}/><span>{name}</span><b>{value}</b></div>)}</div></div></article></section>}
+
       {/* Banner */}
       <section className="reception-banner pharmacy-banner">
         <span className="stat-icon mint"><Icon name="pill" /></span>
@@ -189,10 +213,18 @@ export function PharmacyPortal({
         <button type="button" className={`sub-tab-btn ${subTab === 'movements' ? 'active' : ''}`} onClick={() => setSubTab('movements')}>
           Stock Movement Log
         </button>
+        {['suppliers','customers','cash','settings'].includes(subTab) && <button className="sub-tab-btn active">{view}</button>}
       </div>
 
+      {subTab === 'suppliers' && <section className="panel data-panel"><div className="panel-heading"><div><span className="section-kicker">PURCHASING</span><h3>Suppliers & vendors <span className="count-badge">{suppliers.length}</span></h3></div><button className="soft-button" onClick={() => onOpenAddMedicine()}>Receive stock</button></div><div className="table-scroll"><table><thead><tr><th>Vendor</th><th>Contact</th><th>Medicines supplied</th><th>Stock value</th></tr></thead><tbody>{suppliers.map(s=><tr key={s.id}><td><strong>{s.name}</strong></td><td>{s.phone || s.email || '—'}</td><td>{medicines.filter(m=>m.supplier===s.name).length}</td><td>Rs. {medicines.filter(m=>m.supplier===s.name).reduce((a,m)=>a+Number(m.stock)*Number(m.unit_price||0),0).toLocaleString('en-IN')}</td></tr>)}</tbody></table>{!suppliers.length&&<EmptyState message="No vendors recorded yet."/>}</div></section>}
+      {view === 'Purchase / Vendors' && <StockImport onImport={onImportStock} onManualAdd={onOpenAddMedicine}/>}
+      {view === 'POS / Sales' && <section className="panel data-panel"><div className="panel-heading"><div><span className="section-kicker">POINT OF SALE</span><h3>Sales orders & billing</h3></div><button className="pharm-primary" onClick={onOpenPOS}>New sale</button></div><div className="table-scroll"><table><thead><tr><th>Bill</th><th>Customer</th><th>Payment</th><th>Total</th><th>Status</th><th>Time</th></tr></thead><tbody>{orders.map(o=><tr key={o.id}><td>{o.invoice}</td><td>{o.customer}</td><td>{o.payment_method || '—'}</td><td>Rs. {Number(o.amount).toFixed(2)}</td><td>{o.status}</td><td>{new Date(o.created_at).toLocaleString()}</td></tr>)}</tbody></table>{!orders.length&&<EmptyState message="No POS orders recorded yet."/>}</div></section>}
+      {subTab === 'customers' && <section className="panel data-panel"><div className="panel-heading"><div><span className="section-kicker">CUSTOMER SERVICE</span><h3>Customers & due management</h3></div></div><div className="empty-state">Customer accounts and due balances are not available through the current pharmacy service.</div></section>}
+      {subTab === 'cash' && <section className="panel data-panel"><div className="panel-heading"><div><span className="section-kicker">SHIFT OPERATIONS</span><h3>Cash management</h3></div></div><div className="empty-state">Cash drawer and bill settlement data are not available through the current pharmacy service.</div></section>}
+      {subTab === 'settings' && <section className="panel data-panel"><div className="panel-heading"><div><span className="section-kicker">WORKSPACE</span><h3>Users & settings</h3></div></div><div className="filter-strip"><span>Display theme</span><button className="soft-button" onClick={() => document.querySelector('.theme-switch button:last-child')?.click()}>Toggle light / dark mode</button></div><div className="empty-state">User and permission management is controlled by your administrator account.</div></section>}
+
       {/* ── TAB 1: INVENTORY MANAGEMENT ─────────────────────────────── */}
-      {subTab === 'inventory' && (
+      {subTab === 'inventory' && ['Dashboard','Inventory'].includes(view) && (
         <section className="panel data-panel">
           <div className="panel-heading">
             <div>

@@ -14,6 +14,7 @@ import { AddMedicineModal } from './components/AddMedicineModal';
 import { RestockModal } from './components/RestockModal';
 import { PatientPortal } from './components/PatientPortal';
 import { HospitalPortal } from './components/HospitalPortal';
+import { PharmacyCheckout } from './components/PharmacyCheckout';
 
 const toInputTime = (value = '') => {
   const match = value.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
@@ -34,6 +35,7 @@ function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [dataLoading, setDataLoading] = useState(false);
   const [apiError, setApiError] = useState('');
+  const [dashboardTheme, setDashboardTheme] = useState(() => localStorage.getItem('pharmacy-theme') || 'light');
 
   // Authentication state
   const [isLoggedIn, setIsLoggedIn] = useState(
@@ -53,6 +55,7 @@ function App() {
   const [receptionOverview, setReceptionOverview] = useState(null);
   const [doctorDashboard, setDoctorDashboard] = useState(null);
   const [pharmacyDashboard, setPharmacyDashboard] = useState(null);
+  const [pharmacyExtra, setPharmacyExtra] = useState({ alerts: [], batches: [], suppliers: [], transactions: [], rules: [] });
   const [hospitalDashboard, setHospitalDashboard] = useState(null);
   const [hospitalDoctors, setHospitalDoctors] = useState([]);
   const [hospitalPatients, setHospitalPatients] = useState([]);
@@ -72,6 +75,12 @@ function App() {
   const [showAddMedicine, setShowAddMedicine] = useState(false);
   const [editingMedicine, setEditingMedicine] = useState(null);
   const [restockingMedicine, setRestockingMedicine] = useState(null);
+  const [showPharmacyCheckout, setShowPharmacyCheckout] = useState(false);
+  const [posInventory, setPosInventory] = useState([]);
+  const [posLoading, setPosLoading] = useState(false);
+  const [posLoadError, setPosLoadError] = useState('');
+  const [pharmacyReceipt, setPharmacyReceipt] = useState(null);
+  const [pharmacyView, setPharmacyView] = useState('Dashboard');
 
   const notify = useCallback((message) => {
     setToast(message);
@@ -87,26 +96,30 @@ function App() {
     const specs = role === 'receptionist'
       ? [['patients', api.getPatients], ['appointments', api.getAppointments], ['doctors', api.getDoctors], ['receptionOverview', api.getReceptionOverview]]
       : role === 'pharmacist'
-      ? [['medicines', api.getMedicines], ['pharmacyDashboard', api.getPharmacyDashboard], ['prescriptions', api.getPharmacyPrescriptions]]
+      ? [['medicines', api.getMedicines], ['pharmacyDashboard', api.getPharmacyDashboard], ['prescriptions', api.getPharmacyPrescriptions], ['patients', api.getPharmacyCustomers], ['pharmacyExtra', async () => { const [alerts,batches,suppliers,transactions,rules,commerce] = await Promise.all([api.getInventoryAlerts(),api.getBatches(),api.getSuppliers(),api.getStockTransactions(),api.getReorderRules(),api.getPharmacyCommerce()]); return {alerts,batches,suppliers,transactions,rules,...commerce}; }]]
       : role === 'hospital'
       ? [['hospitalDashboard', api.getHospitalDashboard], ['hospitalDoctors', api.getHospitalDoctors], ['hospitalPatients', api.getHospitalPatients], ['hospitalAppointments', api.getHospitalAppointments]]
       : [['patients', api.getAssignedPatients], ['appointments', api.getAppointments], ['medicines', api.getMedicines], ['doctors', api.getDoctors], ['doctorDashboard', api.getDoctorDashboard], ['prescriptions', api.getPrescriptions], ['medicalReports', api.getDoctorReports]];
     try {
       const results = await Promise.all(specs.map(async ([key, fn]) => [key, await fn()]));
       const next = Object.fromEntries(results);
-      if ('patients' in next) setPatients(next.patients);
-      if ('appointments' in next) setAppointments(next.appointments);
-      if ('medicines' in next) setMedicines(next.medicines);
-      if ('doctors' in next) setDoctors(next.doctors);
+      if ('patients' in next) setPatients(Array.isArray(next.patients) ? next.patients : []);
+      if ('appointments' in next) setAppointments(Array.isArray(next.appointments) ? next.appointments : []);
+      if ('medicines' in next) setMedicines(Array.isArray(next.medicines) ? next.medicines : []);
+      if ('doctors' in next) setDoctors(Array.isArray(next.doctors) ? next.doctors : []);
       if ('receptionOverview' in next) setReceptionOverview(next.receptionOverview);
       if ('doctorDashboard' in next) setDoctorDashboard(next.doctorDashboard);
       if ('pharmacyDashboard' in next) setPharmacyDashboard(next.pharmacyDashboard);
-      if ('prescriptions' in next) setPrescriptions(next.prescriptions);
-      if ('medicalReports' in next) setMedicalReports(next.medicalReports);
+      if ('pharmacyExtra' in next) {
+        const extra = next.pharmacyExtra || {};
+        setPharmacyExtra({ ...extra, alerts: Array.isArray(extra.alerts) ? extra.alerts : [], batches: Array.isArray(extra.batches) ? extra.batches : [], suppliers: Array.isArray(extra.suppliers) ? extra.suppliers : [], transactions: Array.isArray(extra.transactions) ? extra.transactions : [], rules: Array.isArray(extra.rules) ? extra.rules : [], orders: Array.isArray(extra.orders) ? extra.orders : [], purchases: Array.isArray(extra.purchases) ? extra.purchases : [] });
+      }
+      if ('prescriptions' in next) setPrescriptions(Array.isArray(next.prescriptions) ? next.prescriptions : []);
+      if ('medicalReports' in next) setMedicalReports(Array.isArray(next.medicalReports) ? next.medicalReports : []);
       if ('hospitalDashboard' in next) setHospitalDashboard(next.hospitalDashboard);
-      if ('hospitalDoctors' in next) setHospitalDoctors(next.hospitalDoctors);
-      if ('hospitalPatients' in next) setHospitalPatients(next.hospitalPatients);
-      if ('hospitalAppointments' in next) setHospitalAppointments(next.hospitalAppointments);
+      if ('hospitalDoctors' in next) setHospitalDoctors(Array.isArray(next.hospitalDoctors) ? next.hospitalDoctors : []);
+      if ('hospitalPatients' in next) setHospitalPatients(Array.isArray(next.hospitalPatients) ? next.hospitalPatients : []);
+      if ('hospitalAppointments' in next) setHospitalAppointments(Array.isArray(next.hospitalAppointments) ? next.hospitalAppointments : []);
     } catch (error) {
       setApiError(error.message || 'Unable to load MediSync data.');
       throw error;
@@ -332,6 +345,18 @@ function App() {
     }
   };
 
+  const handlePharmacyCheckout = async (payload) => {
+    const receipt = await api.checkoutPharmacy(payload);
+    setPharmacyReceipt(receipt); setShowPharmacyCheckout(false); await refreshData(); return receipt;
+  };
+  const openPharmacyPOS = async () => {
+    setShowPharmacyCheckout(true); setPosLoading(true); setPosLoadError('');
+    try { setPosInventory(await api.getPOSInventory()); }
+    catch (error) { setPosLoadError(error.message || 'Could not load active inventory.'); }
+    finally { setPosLoading(false); }
+  };
+  const handleStockImport = async (file) => { const result = await api.importStock(file); await refreshData(); notify(`Imported ${result.imported} inventory rows`); return result; };
+
   // Filtered collections
   const filteredPatients = useMemo(
     () =>
@@ -356,7 +381,7 @@ function App() {
   }, [patients, currentUser]);
 
   const pageTitle = {
-    Overview: 'Overview',
+    Dashboard: 'Dashboard', Overview: 'Overview',
     Appointments: 'Appointments',
     'Incoming Appointments': 'Incoming appointments',
     Patients: 'Patients',
@@ -570,7 +595,14 @@ function App() {
       ];
     } else if (currentUser.role === 'pharmacist') {
       return [
-        { label: 'Pharmacy', icon: 'pill', group: 'WORKSPACE' },
+        { label: 'Dashboard', icon: 'grid', group: 'WORKSPACE' },
+        { label: 'POS / Sales', icon: 'file', group: 'WORKSPACE' },
+        { label: 'Inventory', icon: 'pill', group: 'WORKSPACE' },
+        { label: 'Purchase / Vendors', icon: 'building', group: 'WORKSPACE' },
+        { label: 'Customers / Due', icon: 'users', group: 'MANAGEMENT' },
+        { label: 'Reports', icon: 'activity', group: 'MANAGEMENT' },
+        { label: 'Cash Management', icon: 'pulse', group: 'MANAGEMENT' },
+        { label: 'Users & Settings', icon: 'shield', group: 'MANAGEMENT' },
       ];
     } else if (currentUser.role === 'hospital') {
       return [{ label: 'Hospital', icon: 'building', group: 'ORGANIZATION' }];
@@ -596,12 +628,12 @@ function App() {
   }
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${currentUser.role === 'pharmacist' ? `pharmacy-shell theme-${dashboardTheme}` : ''}`}>
       {/* Sidebar Navigation */}
       <aside className={`sidebar ${mobileNavOpen ? 'mobile-open' : ''}`}>
         <a className="brand" href="#overview" onClick={() => setActive(currentUser.role === 'receptionist' ? 'Reception' : currentUser.role === 'pharmacist' ? 'Pharmacy' : currentUser.role === 'patient' ? 'My health' : currentUser.role === 'hospital' ? 'Hospital' : 'Overview')} aria-label="MediSync home">
           <span className="brand-mark"><span /><i /></span>
-          <span className="brand-name">medi<span>sync</span><small>{roleMeta.brandSubtitle}</small></span>
+            <span className="brand-name">Mero<span>Pharma</span><small>{roleMeta.brandSubtitle}</small></span>
         </a>
 
         <div style={{ position: 'relative' }}>
@@ -627,7 +659,7 @@ function App() {
                 <button
                   key={item.label}
                   className={`nav-link ${active === item.label ? 'nav-active' : ''}`}
-                  onClick={() => { setActive(item.label); setQuery(''); setMobileNavOpen(false); }}
+                  onClick={() => { setActive(currentUser.role === 'pharmacist' ? 'Pharmacy' : item.label); setQuery(''); setMobileNavOpen(false); if(currentUser.role==='pharmacist') setPharmacyView(item.label); }}
                 >
                   <Icon name={item.icon} size={18} />
                   <span>{item.label}</span>
@@ -701,6 +733,11 @@ function App() {
                 </div>
               )}
             </div>
+
+            {currentUser.role === 'pharmacist' && <>
+              <span className="pharmacy-clock"><Icon name="clock" size={14} />{new Date().toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'})}</span>
+              <div className="theme-switch"><button className={dashboardTheme === 'light' ? 'selected' : ''} onClick={() => {setDashboardTheme('light');localStorage.setItem('pharmacy-theme','light');}}>Light</button><button className={dashboardTheme === 'dark' ? 'selected' : ''} onClick={() => {setDashboardTheme('dark');localStorage.setItem('pharmacy-theme','dark');}}>Dark</button></div>
+            </>}
 
             <span className="topbar-divider" />
             <div className="top-profile">
@@ -780,8 +817,17 @@ function App() {
           {active === 'Pharmacy' && currentUser.role === 'pharmacist' && (
             <PharmacyPortal
               dashboard={pharmacyDashboard}
+              currentUser={currentUser}
               medicines={medicines}
               prescriptions={prescriptions}
+              alerts={pharmacyExtra.alerts}
+              batches={pharmacyExtra.batches}
+              suppliers={pharmacyExtra.suppliers}
+              transactions={pharmacyExtra.transactions}
+              orders={pharmacyExtra.orders || []}
+              purchases={pharmacyExtra.purchases || []}
+              commerce={pharmacyExtra}
+              patients={patients}
               query={query}
               onOpenAddMedicine={() => { setEditingMedicine(null); setShowAddMedicine(true); }}
               onOpenRestock={(med) => setRestockingMedicine(med)}
@@ -789,6 +835,12 @@ function App() {
               onDeleteMedicine={handleDeleteMedicine}
               onFulfillPrescription={handleFulfillPrescription}
               notify={notify}
+              theme={dashboardTheme}
+              activeView={pharmacyView}
+              onNavigate={setPharmacyView}
+              onOpenPOS={openPharmacyPOS}
+              onCheckout={handlePharmacyCheckout}
+              onImportStock={handleStockImport}
             />
           )}
 
@@ -937,6 +989,9 @@ function App() {
           onAdd={editingMedicine ? handleEditMedicine : handleAddMedicine}
         />
       )}
+
+      {showPharmacyCheckout && <PharmacyCheckout medicines={posInventory} patients={patients} inventoryLoading={posLoading} inventoryError={posLoadError} onSubmit={handlePharmacyCheckout} onClose={() => setShowPharmacyCheckout(false)} />}
+      {pharmacyReceipt && <div className="modal-backdrop"><section className="pharm-receipt"><div className="receipt-print"><h2>MediSync Pharmacy</h2><p>Invoice {pharmacyReceipt.bill_number}</p><p>{new Date(pharmacyReceipt.created_at).toLocaleString()} · {pharmacyReceipt.customer}</p><hr/>{pharmacyReceipt.items.map((i,n)=><div key={n}><span>{i.name} × {i.quantity}</span><b>Rs. {Number(i.line_total).toFixed(2)}</b></div>)}<hr/><p>Subtotal Rs. {Number(pharmacyReceipt.subtotal).toFixed(2)}</p><p>Discount Rs. {Number(pharmacyReceipt.discount).toFixed(2)}</p><p>Tax Rs. {Number(pharmacyReceipt.tax).toFixed(2)}</p><h3>Total Rs. {Number(pharmacyReceipt.total).toFixed(2)}</h3><p>{pharmacyReceipt.payment_method} · {pharmacyReceipt.status}</p></div><footer><button onClick={() => window.print()}>Print</button><button onClick={() => setPharmacyReceipt(null)}>Close</button></footer></section></div>}
 
       {restockingMedicine && (
         <RestockModal

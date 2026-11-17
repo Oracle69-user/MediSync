@@ -12,6 +12,8 @@ def endpoint(view, methods, request=None):
 
 
 urlpatterns = [
+    path('records/ingest/', endpoint(views.patient_record_ingest, ['POST']), name='patient_record_ingest'),
+    path('query/patient-rag/', endpoint(views.patient_rag_query, ['POST']), name='patient_rag_query'),
     path('hospital/dashboard/', endpoint(hospital_views.hospital_dashboard, ['GET']), name='hospital_dashboard'),
     path('hospital/profile/', endpoint(hospital_views.hospital_profile, ['GET', 'PUT', 'PATCH']), name='hospital_profile'),
     path('hospital/doctors/', endpoint(hospital_views.hospital_doctors, ['GET']), name='hospital_doctors'),

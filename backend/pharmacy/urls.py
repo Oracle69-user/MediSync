@@ -13,6 +13,12 @@ def endpoint(view, methods, request=None):
 urlpatterns = [
     # Dashboard
     path('pharmacy/dashboard/', endpoint(views.pharmacy_dashboard, ['GET']), name='pharmacy_dashboard'),
+    path('pharmacy/pos-inventory/', endpoint(views.pharmacy_pos_inventory, ['GET']), name='pharmacy_pos_inventory'),
+    path('pharmacy/customers/', endpoint(views.pharmacy_customers, ['GET']), name='pharmacy_customers'),
+    path('pharmacy/commerce/', endpoint(views.pharmacy_commerce, ['GET']), name='pharmacy_commerce'),
+    path('pharmacy/import-template/', views.import_template, name='pharmacy_import_template'),
+    path('pharmacy/import-stock/', views.import_stock, name='pharmacy_import_stock'),
+    path('pharmacy/checkout/', endpoint(views.pharmacy_checkout, ['POST']), name='pharmacy_checkout'),
 
     # Medicine CRUD
     path('medicines/', endpoint(views.medicines_list_create, ['GET', 'POST']), name='medicines_list_create'),

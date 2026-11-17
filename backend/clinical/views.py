@@ -1,13 +1,102 @@
 from datetime import datetime
+import json
+from json import dumps, loads
 import secrets
 from django.db import transaction
 from django.db.models import Q
 from django.http import HttpResponseNotAllowed
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
-from hospital.models import (UserProfile, Patient, DoctorAssignment, Appointment, Consultation, Medicine, Prescription, PrescriptionItem, PatientConsent, MedicalReport, HospitalOrganization)
+from hospital.models import (UserProfile, Patient, DoctorAssignment, Appointment, Consultation, Medicine, Prescription, PrescriptionItem, PatientConsent, MedicalReport, HospitalOrganization, PatientRecordChunk)
 from hospital.serializers import PatientRegistrationSerializer, AppointmentInputSerializer, AppointmentUpdateInputSerializer, ConsultationInputSerializer, PrescriptionInputSerializer
 from hospital.api.common import json_response, get_request_user, parse_body, patient_accessible_by_doctor, record_audit, patient_payload, receptionist_hospital
+from .rag import parse_document, section_chunks, embed_texts, hybrid_rank, generate_grounded_answer
+
+
+def _rag_patient(patient_key):
+    return Patient.objects.filter(Q(patient_id=str(patient_key)) | Q(id=patient_key if str(patient_key).isdigit() else 0)).first()
+
+
+def _rag_authorized(request, patient):
+    actor = get_request_user(request)
+    return bool(actor and actor.role == 'doctor' and patient_accessible_by_doctor(patient, actor))
+
+
+def _index_legacy_consultations(patient):
+    """Bring existing encrypted consultation notes into the patient-only index."""
+    existing = set(PatientRecordChunk.objects.filter(patient=patient,source_ref__startswith='consultation:').values_list('source_ref',flat=True))
+    consultations = list(patient.consultations.select_related('doctor').order_by('consultation_date'))
+    pending=[]
+    for item in consultations:
+        ref=f'consultation:{item.id}'
+        if ref in existing: continue
+        payload={'Chief Complaint':item.symptoms,'Assessment':item.diagnosis,'Treatment':item.treatment,'Clinical Notes':item.notes,'Vitals':item.vitals}
+        parts=section_chunks(json.dumps(payload,ensure_ascii=False,default=str))
+        for part in parts: pending.append((item,ref,part))
+    if not pending: return
+    vectors=embed_texts([row[2] for row in pending])
+    if len(vectors)!=len(pending): raise RuntimeError('Embedding provider returned an incomplete result.')
+    PatientRecordChunk.objects.bulk_create([PatientRecordChunk(patient=patient,patient_id_tag=patient.patient_id,record_date=item.consultation_date.date(),document_type='Consultation',department=item.doctor.department or item.doctor.specialization,attending_physician=item.doctor.title,source_name=f'Consultation {item.id}',source_ref=ref,chunk_index=index,content=content,embedding=dumps(vector),created_by=item.doctor) for index,((item,ref,content),vector) in enumerate(zip(pending,vectors))])
+
+
+def patient_record_ingest(request):
+    actor = get_request_user(request)
+    data = request.data if hasattr(request, 'data') else parse_body(request)
+    patient = _rag_patient(data.get('patient_id'))
+    if not patient: return json_response({'error':'Patient not found.'}, status=404)
+    if not _rag_authorized(request, patient): return json_response({'error':'You do not have assigned or consented access to this patient.'}, status=403)
+    upload = request.FILES.get('file')
+    try:
+        text = parse_document(upload) if upload else str(data.get('text',''))[:200000]
+        if not text.strip(): raise ValueError('The uploaded record contains no extractable text.')
+        pieces = section_chunks(text)
+        if not pieces: raise ValueError('No clinical sections could be extracted.')
+        record_date = datetime.strptime(str(data.get('record_date','')),'%Y-%m-%d').date()
+        document_type = str(data.get('document_type','')).strip()[:80]
+        if not document_type: raise ValueError('document_type is required.')
+        vectors = embed_texts(pieces)
+        if len(vectors) != len(pieces): raise RuntimeError('Embedding provider returned an incomplete result.')
+    except (ValueError, TypeError, json.JSONDecodeError) as exc:
+        return json_response({'error':str(exc)},status=400)
+    except RuntimeError as exc:
+        return json_response({'error':str(exc)},status=503)
+    source_name = upload.name[:255] if upload else str(data.get('source_name','Clinical note'))[:255]
+    rows=[]
+    for index,(content,vector) in enumerate(zip(pieces,vectors)):
+        rows.append(PatientRecordChunk(patient=patient,patient_id_tag=patient.patient_id,record_date=record_date,document_type=document_type,department=actor.department or '',attending_physician=actor.title,source_name=source_name,source_ref=str(data.get('source_ref',''))[:100],chunk_index=index,content=content,embedding=dumps(vector),created_by=actor))
+    PatientRecordChunk.objects.bulk_create(rows)
+    record_audit(request,'INGEST_PATIENT_RECORD','PatientRecordChunk',f'{patient.patient_id}:{len(rows)}',patient)
+    return json_response({'patient_id':patient.patient_id,'document_type':document_type,'chunks_ingested':len(rows),'source_name':source_name},status=201)
+
+
+def patient_rag_query(request):
+    actor = get_request_user(request)
+    data = request.data if hasattr(request, 'data') else parse_body(request)
+    patient = _rag_patient(data.get('patient_id'))
+    question = str(data.get('query','')).strip()
+    if not patient: return json_response({'error':'Patient not found.'},status=404)
+    if not _rag_authorized(request,patient): return json_response({'error':'You do not have assigned or consented access to this patient.'},status=403)
+    if not question or len(question)>2000: return json_response({'error':'query is required and must be under 2000 characters.'},status=400)
+    try:
+        _index_legacy_consultations(patient)
+    except RuntimeError as exc:
+        return json_response({'error':str(exc)},status=503)
+    chunks=list(PatientRecordChunk.objects.filter(patient=patient,patient_id_tag=patient.patient_id).exclude(embedding='').order_by('-record_date')[:500])
+    if not chunks:
+        record_audit(request,'QUERY_PATIENT_RAG','PatientRecordChunk','no-sources',patient)
+        return json_response({'patient_id':patient.patient_id,'answer':'The requested information is not available in the provided patient records.','sources':[]},status=200)
+    try:
+        query_vector=embed_texts([question])[0]
+        for chunk in chunks: chunk.embedding=loads(chunk.embedding)
+        sources=hybrid_rank(question,query_vector,chunks)
+        answer=generate_grounded_answer(question,sources)
+    except RuntimeError as exc:
+        return json_response({'error':str(exc)},status=503)
+    citations=[]
+    for idx,chunk in enumerate(sources,1):
+        citations.append({'id':f'S{idx}','record_date':chunk.record_date.isoformat(),'document_type':chunk.document_type,'department':chunk.department,'attending_physician':chunk.attending_physician,'source_name':chunk.source_name,'excerpt':chunk.content})
+    record_audit(request,'QUERY_PATIENT_RAG','PatientRecordChunk',patient.patient_id,patient)
+    return json_response({'patient_id':patient.patient_id,'answer':answer,'sources':citations},status=200)
 
 
 def reception_overview(request):

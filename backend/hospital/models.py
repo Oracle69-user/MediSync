@@ -438,6 +438,26 @@ class MedicalReport(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
 
+class PatientRecordChunk(models.Model):
+    """Encrypted, patient-partitioned RAG source chunk and optional dense vector."""
+    patient = models.ForeignKey(Patient, on_delete=models.CASCADE, related_name='rag_chunks')
+    content = EncryptedTextField()
+    embedding = EncryptedTextField(blank=True, default='')
+    patient_id_tag = models.CharField(max_length=20, db_index=True)
+    record_date = models.DateField(db_index=True)
+    document_type = models.CharField(max_length=80, db_index=True)
+    department = models.CharField(max_length=100, blank=True)
+    attending_physician = models.CharField(max_length=150, blank=True)
+    source_name = models.CharField(max_length=255, blank=True)
+    source_ref = models.CharField(max_length=100, blank=True)
+    chunk_index = models.PositiveIntegerField(default=0)
+    created_by = models.ForeignKey(UserProfile, on_delete=models.PROTECT, related_name='rag_chunks_created')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [models.Index(fields=['patient', 'record_date']), models.Index(fields=['patient', 'document_type'])]
+
+
 class AuditLog(models.Model):
     actor = models.ForeignKey(UserProfile, null=True, blank=True, on_delete=models.SET_NULL, related_name='audit_events')
     patient = models.ForeignKey(Patient, null=True, blank=True, on_delete=models.SET_NULL, related_name='audit_events')
@@ -469,10 +489,19 @@ class MedicinePurchaseItem(models.Model):
 
 class MedicineOrder(models.Model):
     STATUS_CHOICES = [('Pending', 'Pending'), ('Paid', 'Paid'), ('Fulfilled', 'Fulfilled'), ('Cancelled', 'Cancelled')]
-    patient = models.ForeignKey(Patient, on_delete=models.PROTECT, related_name='medicine_orders')
+    patient = models.ForeignKey(Patient, null=True, blank=True, on_delete=models.PROTECT, related_name='medicine_orders')
+    customer_name = models.CharField(max_length=150, blank=True)
     pharmacy = models.ForeignKey(Pharmacy, on_delete=models.PROTECT, related_name='orders')
     prescription = models.ForeignKey(Prescription, null=True, blank=True, on_delete=models.PROTECT, related_name='orders')
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='Pending')
+    bill_number = models.CharField(max_length=40, unique=True, null=True, blank=True)
+    subtotal = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    discount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    tax = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    total = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    payment_method = models.CharField(max_length=20, default='Cash')
+    due_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    cashier = models.ForeignKey(UserProfile, null=True, blank=True, on_delete=models.SET_NULL, related_name='cashier_orders')
     created_at = models.DateTimeField(auto_now_add=True)
 
 
@@ -481,6 +510,7 @@ class MedicineOrderItem(models.Model):
     medicine = models.ForeignKey(Medicine, on_delete=models.PROTECT, related_name='order_items')
     quantity = models.PositiveIntegerField()
     unit_price = models.DecimalField(max_digits=10, decimal_places=2)
+    purchase_price = models.DecimalField(max_digits=10, decimal_places=2, default=0)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
