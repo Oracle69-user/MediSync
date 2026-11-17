@@ -10,6 +10,7 @@ export function DoctorPortal({
   onOpenMedicalHistory,
   onOpenNewConsultation,
   onOpenNewAppointment,
+  onUpdateAppointmentStatus,
   notify,
 }) {
   const [subTab, setSubTab] = useState('overview'); // overview | patients | consultations
@@ -47,45 +48,12 @@ export function DoctorPortal({
 
       {/* Doctor Practice Stats */}
       <section className="stat-grid" aria-label="Practice statistics">
-        <article className="stat-card">
-          <div className="stat-top">
-            <span className="stat-icon mint"><Icon name="users" /></span>
-            <span className="trend">Caseload</span>
-          </div>
-          <div className="stat-number">{dashboard?.total_assigned_patients ?? assignedPatients.length}</div>
-          <div className="stat-label">Assigned patients <span>under your care</span></div>
-          <div className="stat-spark spark-a"><i /><i /><i /><i /><i /><i /><i /><i /></div>
-        </article>
-
-        <article className="stat-card">
-          <div className="stat-top">
-            <span className="stat-icon lilac"><Icon name="calendar" /></span>
-            <span className="trend">Today</span>
-          </div>
-          <div className="stat-number">{dashboard?.today_appointments_count ?? appointments.length}</div>
-          <div className="stat-label">Scheduled visits <span>for today</span></div>
-          <div className="stat-spark spark-b"><i /><i /><i /><i /><i /><i /><i /><i /></div>
-        </article>
-
-        <article className="stat-card">
-          <div className="stat-top">
-            <span className="stat-icon peach"><Icon name="file" /></span>
-            <span className="stat-note">Pacing</span>
-          </div>
-          <div className="stat-number">{dashboard?.avg_consultation_time?.replace(' min', '') ?? '—'}{dashboard?.avg_consultation_time && <span className="stat-unit"> min</span>}</div>
-          <div className="stat-label">Avg. consultation <span>per encounter</span></div>
-          <div className="stat-spark spark-c"><i /><i /><i /><i /><i /><i /><i /><i /></div>
-        </article>
-
-        <article className="stat-card">
-          <div className="stat-top">
-            <span className="stat-icon sky"><Icon name="heart" /></span>
-            <span className="trend">↗ High</span>
-          </div>
-          <div className="stat-number">{dashboard?.satisfaction_rate ?? '—'}</div>
-          <div className="stat-label">Patient satisfaction <span>last 30 days</span></div>
-          <div className="stat-spark spark-d"><i /><i /><i /><i /><i /><i /><i /><i /></div>
-        </article>
+        {[
+          ['Assigned patients', dashboard?.total_assigned_patients ?? assignedPatients.length, 'users'],
+          ["Today's appointments", dashboard?.today_appointments_count ?? appointments.length, 'calendar'],
+          ['Consultations recorded', dashboard?.total_consultations_count ?? '—', 'file'],
+          ['Pending prescriptions', dashboard?.pending_prescriptions_count ?? '—', 'pill'],
+        ].map(([label, value, icon]) => <article className="stat-card" key={label}><div className="stat-top"><span className="stat-icon sky"><Icon name={icon} /></span><span className="trend">Database</span></div><div className="stat-number">{value}</div><div className="stat-label">{label}</div></article>)}
       </section>
 
       {/* Doctor Sub-Tabs */}
@@ -149,6 +117,7 @@ export function DoctorPortal({
                       <span>{item.detail}</span>
                     </div>
                     <Status>{item.status}</Status>
+                    {item.status !== 'Completed' && item.status !== 'Cancelled' && <button className="soft-button" style={{ height: 26, fontSize: 9, padding: '0 8px' }} onClick={() => onUpdateAppointmentStatus(item.id, item.status === 'Waiting' ? 'In progress' : 'Completed')}>{item.status === 'Waiting' ? 'Start visit' : 'Complete visit'}</button>}
                     <button
                       className="soft-button"
                       style={{ height: 26, fontSize: 9, padding: '0 8px' }}

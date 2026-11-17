@@ -13,15 +13,17 @@ import { NewConsultationModal } from './components/NewConsultationModal';
 import { AddMedicineModal } from './components/AddMedicineModal';
 import { RestockModal } from './components/RestockModal';
 import { PatientPortal } from './components/PatientPortal';
+import { HospitalPortal } from './components/HospitalPortal';
 
 function App() {
   const [active, setActive] = useState(() => {
     const role = getCurrentUser().role;
-    return role === 'receptionist' ? 'Reception' : role === 'pharmacist' ? 'Pharmacy' : role === 'patient' ? 'My health' : 'Overview';
+    return role === 'receptionist' ? 'Reception' : role === 'pharmacist' ? 'Pharmacy' : role === 'patient' ? 'My health' : role === 'hospital' ? 'Hospital' : 'Overview';
   });
   const [query, setQuery] = useState('');
   const [toast, setToast] = useState('');
   const [showNotifications, setShowNotifications] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [dataLoading, setDataLoading] = useState(false);
   const [apiError, setApiError] = useState('');
 
@@ -39,9 +41,15 @@ function App() {
   const [medicines, setMedicines] = useState([]);
   const [doctors, setDoctors] = useState([]);
   const [prescriptions, setPrescriptions] = useState([]);
+  const [medicalReports, setMedicalReports] = useState([]);
   const [receptionOverview, setReceptionOverview] = useState(null);
   const [doctorDashboard, setDoctorDashboard] = useState(null);
   const [pharmacyDashboard, setPharmacyDashboard] = useState(null);
+  const [hospitalDashboard, setHospitalDashboard] = useState(null);
+  const [hospitalDoctors, setHospitalDoctors] = useState([]);
+  const [hospitalPatients, setHospitalPatients] = useState([]);
+  const [hospitalAppointments, setHospitalAppointments] = useState([]);
+  const [hospitalRecord, setHospitalRecord] = useState(null);
 
   // Modal states
   const [showAppointment, setShowAppointment] = useState(false);
@@ -68,7 +76,9 @@ function App() {
       ? [['patients', api.getPatients], ['appointments', api.getAppointments], ['doctors', api.getDoctors], ['receptionOverview', api.getReceptionOverview]]
       : role === 'pharmacist'
       ? [['medicines', api.getMedicines], ['pharmacyDashboard', api.getPharmacyDashboard], ['prescriptions', api.getPharmacyPrescriptions]]
-      : [['patients', api.getAssignedPatients], ['appointments', api.getAppointments], ['medicines', api.getMedicines], ['doctors', api.getDoctors], ['doctorDashboard', api.getDoctorDashboard], ['prescriptions', api.getPrescriptions]];
+      : role === 'hospital'
+      ? [['hospitalDashboard', api.getHospitalDashboard], ['hospitalDoctors', api.getHospitalDoctors], ['hospitalPatients', api.getHospitalPatients], ['hospitalAppointments', api.getHospitalAppointments]]
+      : [['patients', api.getAssignedPatients], ['appointments', api.getAppointments], ['medicines', api.getMedicines], ['doctors', api.getDoctors], ['doctorDashboard', api.getDoctorDashboard], ['prescriptions', api.getPrescriptions], ['medicalReports', api.getDoctorReports]];
     try {
       const results = await Promise.all(specs.map(async ([key, fn]) => [key, await fn()]));
       const next = Object.fromEntries(results);
@@ -80,6 +90,11 @@ function App() {
       if ('doctorDashboard' in next) setDoctorDashboard(next.doctorDashboard);
       if ('pharmacyDashboard' in next) setPharmacyDashboard(next.pharmacyDashboard);
       if ('prescriptions' in next) setPrescriptions(next.prescriptions);
+      if ('medicalReports' in next) setMedicalReports(next.medicalReports);
+      if ('hospitalDashboard' in next) setHospitalDashboard(next.hospitalDashboard);
+      if ('hospitalDoctors' in next) setHospitalDoctors(next.hospitalDoctors);
+      if ('hospitalPatients' in next) setHospitalPatients(next.hospitalPatients);
+      if ('hospitalAppointments' in next) setHospitalAppointments(next.hospitalAppointments);
     } catch (error) {
       setApiError(error.message || 'Unable to load MediSync data.');
       throw error;
@@ -99,7 +114,7 @@ function App() {
       if (!activeSession) return;
       setCurrentUser(user);
       setUserState(user);
-      setActive(user.role === 'receptionist' ? 'Reception' : user.role === 'pharmacist' ? 'Pharmacy' : user.role === 'patient' ? 'My health' : 'Overview');
+      setActive(user.role === 'receptionist' ? 'Reception' : user.role === 'pharmacist' ? 'Pharmacy' : user.role === 'patient' ? 'My health' : user.role === 'hospital' ? 'Hospital' : 'Overview');
     }).catch(() => {
       if (!activeSession) return;
       clearSession();
@@ -120,6 +135,7 @@ function App() {
         if (res.user.role === 'receptionist') setActive('Reception');
         else if (res.user.role === 'pharmacist') setActive('Pharmacy');
         else if (res.user.role === 'patient') setActive('My health');
+        else if (res.user.role === 'hospital') setActive('Hospital');
         else setActive('Overview');
         notify(`Signed in as ${res.user.title}`);
       }
@@ -171,10 +187,22 @@ function App() {
   // Patient Registration Handler
   const handleAddPatient = async (patientData) => {
     try {
-      await api.createPatient(patientData);
+      if (currentUser.role === 'hospital') await api.createHospitalPatient(patientData);
+      else await api.createPatient(patientData);
       await refreshData();
       notify(`Registered ${patientData.name} into patient directory`);
     } catch (err) { setApiError(err.message); throw err; }
+  };
+
+  const handleSaveHospitalProfile = async (profile) => {
+    try {
+      await api.updateHospitalProfile(profile);
+      await refreshData();
+      notify('Hospital profile updated');
+    } catch (error) {
+      setApiError(error.message);
+      throw error;
+    }
   };
 
   // Doctor Assignment Handler
@@ -277,11 +305,7 @@ function App() {
   // Assigned patients for current doctor
   const assignedPatients = useMemo(() => {
     if (currentUser.role !== 'doctor') return patients;
-    const docTitle = currentUser.title.toLowerCase();
-    const docMatches = patients.filter(
-      (p) => p.assigned_doctor?.title?.toLowerCase() === docTitle || p.assigned_doctor?.id === currentUser.id
-    );
-    return docMatches.length ? docMatches : patients.slice(0, 4);
+    return patients;
   }, [patients, currentUser]);
 
   const pageTitle = {
@@ -289,9 +313,12 @@ function App() {
     Appointments: 'Appointments',
     Patients: 'Patients',
     Prescriptions: 'Prescriptions',
+    Reports: 'Medical reports',
+    Profile: 'Profile & settings',
     Reception: 'Reception desk',
     Pharmacy: 'Pharmacy',
     'My health': 'My health',
+    Hospital: 'Hospital overview',
   }[active];
 
   // Render Appointments View
@@ -314,7 +341,7 @@ function App() {
         {filteredAppointments.length ? (
           filteredAppointments.map((item, index) => (
             <div className="appointment-row" key={`${item.patient}-${index}`}>
-              <div className="appointment-time">
+            <div className="appointment-time">
                 {item.time}
                 <span>{index === 0 ? 'Now' : `Slot ${String(index + 1).padStart(2, '0')}`}</span>
               </div>
@@ -324,13 +351,7 @@ function App() {
                 <span>{item.detail}</span>
               </div>
               <Status>{item.status}</Status>
-              <button
-                className="icon-button row-more"
-                aria-label={`More options for ${item.patient}`}
-                onClick={() => notify(`Viewing ${item.patient}’s appointment details`)}
-              >
-                <Icon name="more" />
-              </button>
+              {item.status !== 'Completed' && item.status !== 'Cancelled' && <button className="soft-button" onClick={() => handleUpdateAppointmentStatus(item.id, item.status === 'Waiting' ? 'In progress' : 'Completed')}>{item.status === 'Waiting' ? 'Start visit' : 'Complete visit'}</button>}
             </div>
           ))
         ) : (
@@ -348,9 +369,9 @@ function App() {
           <span className="section-kicker">CARE COMMUNITY</span>
           <h3>All patients <span className="count-badge">{filteredPatients.length} patients</span></h3>
         </div>
-        <button className="soft-button" onClick={() => setShowAddPatient(true)}>
+        {currentUser.role === 'receptionist' && <button className="soft-button" onClick={() => setShowAddPatient(true)}>
           <Icon name="plus" size={16} /> Add patient
-        </button>
+        </button>}
       </div>
       <div className="filter-strip">
         <span><Icon name="users" size={16} /> Patient directory</span>
@@ -386,22 +407,22 @@ function App() {
                 <td className="muted-cell">{patient.lastVisit}</td>
                 <td>
                   <div style={{ display: 'flex', gap: 4 }}>
-                    <button
+                    {currentUser.role === 'doctor' && <button
                       className="icon-button"
                       aria-label={`View ${patient.name}`}
                       onClick={() => setHistoryPatientId(patient.id)}
                       title="Medical History"
                     >
                       <Icon name="file" />
-                    </button>
-                    <button
+                    </button>}
+                    {currentUser.role === 'receptionist' && <button
                       className="icon-button"
                       aria-label={`Assign ${patient.name}`}
                       onClick={() => setAssigningPatient(patient)}
                       title="Assign Doctor"
                     >
                       <Icon name="userCheck" />
-                    </button>
+                    </button>}
                   </div>
                 </td>
               </tr>
@@ -431,7 +452,7 @@ function App() {
         </button>
       </div>
       <div className="prescription-list">
-        {prescriptions.map((item) => (
+        {prescriptions.filter((item) => `${item.patient_name} ${item.items?.[0]?.medicine_name || ''} ${item.status}`.toLowerCase().includes(query.toLowerCase())).map((item) => (
           <div className="prescription-row" key={item.id}>
             <Avatar initials={item.patient_initials || 'PT'} tone={item.patient_tone || 'green'} />
             <div className="prescription-person">
@@ -443,13 +464,6 @@ function App() {
               <span>{item.items?.[0]?.duration || 'Continuous'} · By {item.doctor_name}</span>
             </div>
             <Status>{item.status}</Status>
-            <button
-              className="icon-button"
-              aria-label={`Prescription options for ${item.patient_name}`}
-              onClick={() => notify(`Prescription for ${item.patient_name} is up to date`)}
-            >
-              <Icon name="more" />
-            </button>
           </div>
         ))}
       </div>
@@ -477,6 +491,15 @@ function App() {
         tagClass: 'role-badge-pharmacist',
         roleLabel: 'Pharmacy Staff',
       };
+    } else if (currentUser.role === 'hospital') {
+      return {
+        symbol: 'H',
+        brandSubtitle: 'HOSPITAL PORTAL · ORGANIZATION MANAGEMENT',
+        workspaceTitle: hospitalDashboard?.name || 'Hospital Management',
+        workspaceSub: 'Organization Suite',
+        tagClass: 'role-badge-hospital',
+        roleLabel: 'Hospital',
+      };
     } else {
       return {
         symbol: 'D',
@@ -487,7 +510,7 @@ function App() {
         roleLabel: 'Doctor',
       };
     }
-  }, [currentUser.role]);
+  }, [currentUser.role, hospitalDashboard]);
 
   const navItems = useMemo(() => {
     if (currentUser.role === 'patient') {
@@ -502,12 +525,16 @@ function App() {
       return [
         { label: 'Pharmacy', icon: 'pill', group: 'WORKSPACE' },
       ];
+    } else if (currentUser.role === 'hospital') {
+      return [{ label: 'Hospital', icon: 'building', group: 'ORGANIZATION' }];
     } else {
       return [
         { label: 'Overview', icon: 'grid', group: 'WORKSPACE' },
         { label: 'Appointments', icon: 'calendar', group: 'CLINICAL' },
         { label: 'Patients', icon: 'users', group: 'CLINICAL' },
         { label: 'Prescriptions', icon: 'file', group: 'CLINICAL', badge: prescriptions.filter((p) => p.status === 'Pending').length || null },
+        { label: 'Reports', icon: 'file', group: 'CLINICAL' },
+        { label: 'Profile', icon: 'users', group: 'ACCOUNT' },
       ];
     }
   }, [currentUser.role, prescriptions]);
@@ -525,8 +552,8 @@ function App() {
   return (
     <div className="app-shell">
       {/* Sidebar Navigation */}
-      <aside className="sidebar">
-        <a className="brand" href="#overview" onClick={() => setActive(currentUser.role === 'receptionist' ? 'Reception' : currentUser.role === 'pharmacist' ? 'Pharmacy' : 'Overview')} aria-label="MediSync home">
+      <aside className={`sidebar ${mobileNavOpen ? 'mobile-open' : ''}`}>
+        <a className="brand" href="#overview" onClick={() => setActive(currentUser.role === 'receptionist' ? 'Reception' : currentUser.role === 'pharmacist' ? 'Pharmacy' : currentUser.role === 'patient' ? 'My health' : currentUser.role === 'hospital' ? 'Hospital' : 'Overview')} aria-label="MediSync home">
           <span className="brand-mark"><span /><i /></span>
           <span className="brand-name">medi<span>sync</span><small>{roleMeta.brandSubtitle}</small></span>
         </a>
@@ -542,7 +569,6 @@ function App() {
                 {roleMeta.workspaceSub}
               </small>
             </span>
-            <Icon name="down" size={15} />
           </div>
         </div>
 
@@ -555,7 +581,7 @@ function App() {
                 <button
                   key={item.label}
                   className={`nav-link ${active === item.label ? 'nav-active' : ''}`}
-                  onClick={() => { setActive(item.label); setQuery(''); }}
+                  onClick={() => { setActive(item.label); setQuery(''); setMobileNavOpen(false); }}
                 >
                   <Icon name={item.icon} size={18} />
                   <span>{item.label}</span>
@@ -586,7 +612,6 @@ function App() {
               <strong>{currentUser.title}</strong>
               <small>{currentUser.department || currentUser.specialization}</small>
             </span>
-            <Icon name="more" size={17} />
           </div>
         </div>
       </aside>
@@ -634,7 +659,6 @@ function App() {
             <span className="topbar-divider" />
             <div className="top-profile">
               <Avatar initials={currentUser.avatar_initials} tone={currentUser.avatar_tone} />
-              <Icon name="down" size={14} />
             </div>
           </div>
         </header>
@@ -642,7 +666,7 @@ function App() {
         <div className="mobile-brand">
           <span className="brand-mark"><span /><i /></span>
           <span className="brand-name">medi<span>sync</span></span>
-          <button className="icon-button" aria-label="Open navigation" onClick={() => notify('Sidebar open')}>
+          <button className="icon-button" aria-label={mobileNavOpen ? 'Close navigation' : 'Open navigation'} aria-expanded={mobileNavOpen} onClick={() => setMobileNavOpen((open) => !open)}>
             <Icon name="menu" />
           </button>
         </div>
@@ -686,6 +710,7 @@ function App() {
               onOpenNewConsultation={(pt) => setConsultingPatient(pt)}
               onOpenNewAppointment={() => setShowAppointment(true)}
               notify={notify}
+              onUpdateAppointmentStatus={handleUpdateAppointmentStatus}
             />
           )}
 
@@ -719,9 +744,28 @@ function App() {
             />
           )}
 
+          {active === 'Hospital' && currentUser.role === 'hospital' && <HospitalPortal
+            user={currentUser}
+            dashboard={hospitalDashboard}
+            doctors={hospitalDoctors}
+            patients={hospitalPatients}
+            appointments={hospitalAppointments}
+            query={query}
+            onAddPatient={() => setShowAddPatient(true)}
+            onOpenPatient={async (patientId) => {
+              try { setHospitalRecord(await api.getHospitalPatientRecords(patientId)); }
+              catch (err) { setApiError(err.message); }
+            }}
+            onLogout={handleLogout}
+            onRefresh={refreshData}
+            onSaveProfile={handleSaveHospitalProfile}
+          />}
+
           {active === 'Appointments' && renderAppointmentsPage()}
           {active === 'Patients' && renderPatientsPage()}
           {active === 'Prescriptions' && renderPrescriptionsPage()}
+          {active === 'Reports' && currentUser.role === 'doctor' && <section className="panel data-panel"><div className="panel-heading"><div><span className="section-kicker">CLINICAL DOCUMENTS</span><h3>Medical reports <span className="count-badge">{medicalReports.filter((r) => `${r.patient_name} ${r.title} ${r.report_type}`.toLowerCase().includes(query.toLowerCase())).length}</span></h3></div></div><div className="table-scroll"><table><thead><tr><th>Report</th><th>Patient</th><th>Type</th><th>Recorded</th><th>Uploaded by</th></tr></thead><tbody>{medicalReports.filter((r) => `${r.patient_name} ${r.title} ${r.report_type}`.toLowerCase().includes(query.toLowerCase())).map((r) => <tr key={r.id}><td>{r.title}</td><td>{r.patient_name}</td><td>{r.report_type}</td><td>{new Date(r.recorded_at).toLocaleDateString()}</td><td>{r.uploaded_by}</td></tr>)}</tbody></table>{!medicalReports.length && <div className="empty-state">No reports are available for your assigned or consented patients.</div>}</div></section>}
+          {active === 'Profile' && currentUser.role === 'doctor' && <section className="panel data-panel profile-settings"><div className="panel-heading"><div><span className="section-kicker">DOCTOR ACCOUNT</span><h3>Profile & settings</h3></div></div><dl><div><dt>Name</dt><dd>{currentUser.title}</dd></div><div><dt>Username</dt><dd>{currentUser.username}</dd></div><div><dt>Specialization</dt><dd>{currentUser.specialization || 'Not provided'}</dd></div><div><dt>Department</dt><dd>{currentUser.department || 'Not provided'}</dd></div><div><dt>Phone</dt><dd>{currentUser.phone || 'Not provided'}</dd></div><div><dt>Role</dt><dd>Doctor</dd></div></dl><div className="profile-actions"><button type="button" className="soft-button" onClick={refreshData}>Refresh clinical records</button><button type="button" className="cancel-button" onClick={handleLogout}>Sign out</button></div></section>}
 
           <footer className="page-footer">
             <span>© {new Date().getFullYear()} MediSync Health</span>
@@ -790,11 +834,14 @@ function App() {
 
       {showAddPatient && (
         <AddPatientModal
-          doctors={doctors}
+          doctors={currentUser.role === 'hospital' ? hospitalDoctors : doctors}
           onClose={() => setShowAddPatient(false)}
           onAdd={handleAddPatient}
+          context={currentUser.role === 'hospital' ? 'HOSPITAL PATIENT INTAKE' : 'FRONT DESK INTAKE'}
         />
       )}
+
+      {hospitalRecord && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setHospitalRecord(null); }}><section className="appointment-modal modal-xl"><div className="modal-heading"><div><span className="section-kicker">AUTHORIZED HOSPITAL RECORD</span><h2>{hospitalRecord.patient?.name}</h2></div><button className="icon-button" aria-label="Close patient records" onClick={() => setHospitalRecord(null)}><Icon name="close" /></button></div><div className="record-summary"><span>{hospitalRecord.patient?.id} · {hospitalRecord.patient?.age} years · {hospitalRecord.patient?.gender}</span><span>Condition: {hospitalRecord.patient?.condition || '—'}</span><span>Blood group: {hospitalRecord.patient?.blood_group || '—'}</span></div><h3>Medical history</h3>{hospitalRecord.consultations?.length ? hospitalRecord.consultations.map((item) => <article className="history-card" key={item.id}><strong>{item.diagnosis}</strong><p>{item.formatted_date || item.consultation_date}</p><p>{item.symptoms}</p><p>{item.treatment}</p></article>) : <div className="empty-state">No consultation records are available.</div>}<h3>Prescriptions</h3>{hospitalRecord.prescriptions?.length ? hospitalRecord.prescriptions.map((item) => <article className="history-card" key={item.id}><strong>{item.prescription_number} · {item.status}</strong><p>{item.items?.map((line) => `${line.medicine_name} ${line.dosage} · ${line.frequency}`).join(' · ')}</p></article>) : <div className="empty-state">No prescriptions are available.</div>}<h3>Reports</h3>{hospitalRecord.reports?.length ? hospitalRecord.reports.map((item) => <p key={item.id}>{item.title} · {item.report_type} · {new Date(item.recorded_at).toLocaleDateString()}</p>) : <div className="empty-state">No medical reports are available.</div>}</section></div>}
 
       {assigningPatient && (
         <DoctorAssignmentModal

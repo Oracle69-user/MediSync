@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Icon } from './common';
 
-export function AddPatientModal({ doctors = [], onClose, onAdd }) {
+export function AddPatientModal({ doctors = [], onClose, onAdd, context = 'FRONT DESK INTAKE' }) {
   const [formData, setFormData] = useState({
     name: '',
     age: '',
@@ -52,7 +52,7 @@ export function AddPatientModal({ doctors = [], onClose, onAdd }) {
       <form className="appointment-modal modal-lg" onSubmit={handleSubmit}>
         <div className="modal-heading">
           <div>
-            <span className="section-kicker">FRONT DESK INTAKE</span>
+            <span className="section-kicker">{context}</span>
             <h2>Register New Patient</h2>
           </div>
           <button type="button" className="icon-button" aria-label="Close dialog" onClick={onClose}>

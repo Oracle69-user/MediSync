@@ -32,7 +32,9 @@ python manage.py migrate
 python manage.py createsuperuser
 ```
 
-For local sample staff and inventory, set a unique `MEDISYNC_SEED_PASSWORD` then run `python manage.py seed_data`. This creates doctor, receptionist, and pharmacist accounts using that password. Do not use seed accounts in a deployed environment.
+After migrations, run `python manage.py seed_demo_accounts` to create the hackathon accounts: doctor `saroj.thapa` / `test123` and hospital `suju` / `test123`. Passwords are saved through Django's password hasher. The command is idempotent and only associates the repository's known sample patients with Suju Hospital; it does not claim unrelated patient records.
+
+To populate the existing sample patient, appointment, inventory, and clinical history records first, set a unique `MEDISYNC_SEED_PASSWORD` (at least 12 characters) and run `python manage.py seed_data`, then run `python manage.py seed_demo_accounts`. The demo accounts are for local hackathon presentations only; do not use their fixed passwords in a deployed environment.
 
 Run the backend with `python manage.py runserver 127.0.0.1:8000`. The React app uses `http://127.0.0.1:8000/api` by default; set `REACT_APP_API_URL` in `frontend/.env.local` to override it.
 

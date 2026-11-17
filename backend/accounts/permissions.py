@@ -5,8 +5,8 @@ class MediSyncPermission(BasePermission):
     """Require JWT identity and constrain each API operation by staff role."""
     PUBLIC = {'auth_login', 'patient_register', 'token_refresh', 'schema', 'swagger-ui', 'redoc'}
     ROLE_RULES = {
-        ('auth_me', 'GET'): {'doctor', 'receptionist', 'pharmacist', 'patient'},
-        ('auth_logout', 'POST'): {'doctor', 'receptionist', 'pharmacist', 'patient'},
+        ('auth_me', 'GET'): {'doctor', 'receptionist', 'pharmacist', 'patient', 'hospital'},
+        ('auth_logout', 'POST'): {'doctor', 'receptionist', 'pharmacist', 'patient', 'hospital'},
         ('list_users', 'GET'): {'doctor', 'receptionist'},
         ('list_doctors', 'GET'): {'doctor', 'receptionist', 'patient'},
         ('reception_overview', 'GET'): {'doctor', 'receptionist'},
@@ -21,6 +21,7 @@ class MediSyncPermission(BasePermission):
         ('appointment_update_status', 'PATCH'): {'doctor', 'receptionist'},
         ('appointment_update_status', 'PUT'): {'doctor', 'receptionist'},
         ('doctor_dashboard', 'GET'): {'doctor'},
+        ('doctor_reports', 'GET'): {'doctor'},
         ('doctor_assigned_patients', 'GET'): {'doctor'},
         ('doctor_patient_history', 'GET'): {'doctor', 'patient'},
         ('doctor_create_consultation', 'POST'): {'doctor'},
@@ -39,6 +40,15 @@ class MediSyncPermission(BasePermission):
         ('patient_consents', 'GET'): {'patient'},
         ('patient_consents', 'POST'): {'patient'},
         ('patient_consent_detail', 'DELETE'): {'patient'},
+        ('hospital_dashboard', 'GET'): {'hospital'},
+        ('hospital_profile', 'GET'): {'hospital'},
+        ('hospital_profile', 'PUT'): {'hospital'},
+        ('hospital_profile', 'PATCH'): {'hospital'},
+        ('hospital_doctors', 'GET'): {'hospital'},
+        ('hospital_patients', 'GET'): {'hospital'},
+        ('hospital_patients', 'POST'): {'hospital'},
+        ('hospital_appointments', 'GET'): {'hospital'},
+        ('hospital_patient_records', 'GET'): {'hospital'},
     }
 
     def has_permission(self, request, view):

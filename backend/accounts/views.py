@@ -30,6 +30,9 @@ def auth_login(request):
         profile = user.profile
     except UserProfile.DoesNotExist:
         return json_response({'error': 'User profile is not configured.'}, status=403)
+    requested_role = data.get('role')
+    if requested_role and requested_role != profile.role:
+        return json_response({'error': 'These credentials do not belong to the selected portal.'}, status=403)
     refresh = RefreshToken.for_user(user)
     return json_response({
         'token': str(refresh.access_token),
