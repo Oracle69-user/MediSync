@@ -13,6 +13,10 @@ Implements:
 import secrets
 import csv
 import io
+import posixpath
+import re
+import zipfile
+import xml.etree.ElementTree as ET
 from datetime import datetime
 from django.http import HttpResponse
 from decimal import Decimal
@@ -129,16 +133,16 @@ def pharmacy_dashboard(request):
     warning_alerts = active_alerts.filter(severity='WARNING').count()
 
     recent_transactions = StockTransaction.objects.select_related('medicine', 'user').order_by('-created_at')[:8]
-    sales_today = PharmacySale.objects.filter(created_at__date=today)
+    sales_today = MedicineOrder.objects.filter(created_at__date=today, status__in=['Paid', 'Fulfilled'])
     revenue_today = sales_today.aggregate(total=Sum('total'))['total'] or Decimal('0.00')
     sales_count = sales_today.count()
-    recent_sales = list(sales_today.select_related('created_by').order_by('-created_at')[:8])
-    sales_by_category = list(PharmacySaleItem.objects.filter(sale__created_at__date=today)
+    recent_sales = list(sales_today.select_related('cashier', 'patient').order_by('-created_at')[:8])
+    sales_by_category = list(MedicineOrderItem.objects.filter(order__created_at__date=today, order__status__in=['Paid', 'Fulfilled'])
                              .values('medicine__category').annotate(units=Sum('quantity')).order_by('-units')[:6])
     week_sales = []
     for offset in range(6, -1, -1):
         day = today - timedelta(days=offset)
-        total = PharmacySale.objects.filter(created_at__date=day).aggregate(total=Sum('total'))['total'] or Decimal('0.00')
+        total = MedicineOrder.objects.filter(created_at__date=day, status__in=['Paid', 'Fulfilled']).aggregate(total=Sum('total'))['total'] or Decimal('0.00')
         week_sales.append({'date': day.isoformat(), 'revenue': float(total)})
 
     return json_response({
@@ -156,8 +160,8 @@ def pharmacy_dashboard(request):
         'recent_transactions': [t.to_dict() for t in recent_transactions],
         'revenue_today': float(revenue_today), 'sales_today': sales_count,
         'average_bill': float(revenue_today / sales_count) if sales_count else 0,
-        'recent_sales': [{'id': sale.id, 'reference': sale.reference, 'total': float(sale.total),
-                          'payment_method': sale.payment_method, 'cashier': sale.created_by.title,
+        'recent_sales': [{'id': sale.id, 'reference': sale.bill_number, 'total': float(sale.total),
+                          'payment_method': sale.payment_method, 'cashier': sale.cashier.title if sale.cashier else '',
                           'created_at': sale.created_at.strftime('%I:%M %p'),
                           'items': [{'name': row.medicine.name, 'quantity': row.quantity} for row in sale.items.select_related('medicine')]} for sale in recent_sales],
         'sales_by_category': [{'category': row['medicine__category'], 'units': row['units']} for row in sales_by_category],
@@ -318,15 +322,15 @@ def pharmacy_checkout(request):
 @csrf_exempt
 def pharmacy_sales(request):
     if request.method == 'GET':
-        sales = PharmacySale.objects.select_related('created_by').prefetch_related('items__medicine').order_by('-created_at')[:100]
-        return json_response([{'id': sale.id, 'reference': sale.reference, 'subtotal': float(sale.subtotal),
-                               'discount': float(sale.discount), 'total': float(sale.total),
-                               'customer_name': sale.customer_name,
-                               'payment_method': sale.payment_method, 'cashier': sale.created_by.title,
-                               'created_at': sale.created_at.isoformat(),
+        orders = MedicineOrder.objects.select_related('cashier', 'patient').prefetch_related('items__medicine').filter(status__in=['Paid', 'Fulfilled']).order_by('-created_at')[:100]
+        return json_response([{'id': order.id, 'reference': order.bill_number, 'subtotal': float(order.subtotal),
+                               'discount': float(order.discount), 'total': float(order.total),
+                               'customer_name': order.customer_name or (order.patient.name if order.patient_id else ''),
+                               'payment_method': order.payment_method, 'cashier': order.cashier.title if order.cashier else '',
+                               'created_at': order.created_at.isoformat(),
                                'items': [{'medicine_id': row.medicine_id, 'name': row.medicine.name,
-                                          'quantity': row.quantity, 'unit_price': float(row.unit_price)} for row in sale.items.all()]}
-                              for sale in sales])
+                                          'quantity': row.quantity, 'unit_price': float(row.unit_price)} for row in order.items.all()]}
+                              for order in orders])
     if request.method != 'POST':
         return HttpResponseNotAllowed(['GET', 'POST'])
     user = get_request_user(request)
@@ -356,17 +360,20 @@ def pharmacy_sales(request):
             subtotal = sum((medicine.unit_price * quantity for medicine, quantity in resolved), Decimal('0.00')).quantize(Decimal('0.01'))
             if discount < 0 or discount > subtotal:
                 return json_response({'error': 'Discount must be between zero and the sale subtotal.'}, status=400)
-            sale = PharmacySale.objects.create(reference=f"POS-{timezone.now():%y%m%d}-{secrets.token_hex(3).upper()}",
-                                               payment_method=payment_method, customer_name=customer_name,
-                                               subtotal=subtotal, discount=discount, total=subtotal - discount,
-                                               created_by=user)
+            pharmacy = Pharmacy.objects.filter(is_active=True).first()
+            if not pharmacy:
+                return json_response({'error': 'No active pharmacy configured.'}, status=400)
+            sale = MedicineOrder.objects.create(bill_number=f"POS-{timezone.now():%y%m%d}-{secrets.token_hex(3).upper()}",
+                                                pharmacy=pharmacy, status='Paid', payment_method=payment_method,
+                                                customer_name=customer_name, subtotal=subtotal, discount=discount,
+                                                total=subtotal - discount, cashier=user)
             for medicine, quantity in resolved:
                 medicine.stock -= quantity
                 medicine.save(update_fields=['stock', 'updated_at'])
-                PharmacySaleItem.objects.create(sale=sale, medicine=medicine, quantity=quantity, unit_price=medicine.unit_price)
+                MedicineOrderItem.objects.create(order=sale, medicine=medicine, quantity=quantity, unit_price=medicine.unit_price)
                 StockTransaction.objects.create(medicine=medicine, transaction_type='SALE', quantity_changed=-quantity,
-                                                balance_after=medicine.stock, reference=sale.reference, user=user, notes='Point of sale')
-        return json_response({'id': sale.id, 'reference': sale.reference, 'subtotal': float(sale.subtotal),
+                                                balance_after=medicine.stock, reference=sale.bill_number, user=user, notes='Point of sale')
+        return json_response({'id': sale.id, 'reference': sale.bill_number, 'subtotal': float(sale.subtotal),
                               'discount': float(sale.discount), 'total': float(sale.total),
                               'customer_name': sale.customer_name, 'payment_method': payment_method,
                               'cashier': user.title, 'created_at': sale.created_at.isoformat(),
