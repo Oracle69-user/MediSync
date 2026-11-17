@@ -1,0 +1,272 @@
+import React, { useState } from 'react';
+import { Icon, Avatar } from './common';
+
+export function NewConsultationModal({ patient, medicines = [], onClose, onSave }) {
+  const [symptoms, setSymptoms] = useState('');
+  const [diagnosis, setDiagnosis] = useState(patient?.condition || '');
+  const [treatment, setTreatment] = useState('');
+  const [notes, setNotes] = useState('');
+  const [vitals, setVitals] = useState({
+    bp: '120/80',
+    pulse: '72 bpm',
+    temp: '98.6 F',
+    weight: '70 kg',
+  });
+
+  const [prescriptionItems, setPrescriptionItems] = useState([]);
+  const [prescriptionNotes, setPrescriptionNotes] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
+
+  if (!patient) return null;
+
+  const addPrescriptionItem = () => {
+    const firstMed = medicines[0];
+    setPrescriptionItems([
+      ...prescriptionItems,
+      {
+        medicine_id: firstMed?.id || '',
+        medicine_name: firstMed?.name || '',
+        dosage: firstMed?.strength || '500mg',
+        frequency: '1 tablet, twice daily',
+        duration: '7 days',
+        quantity: 14,
+        instructions: 'Take after meals with water',
+      },
+    ]);
+  };
+
+  const removePrescriptionItem = (index) => {
+    setPrescriptionItems(prescriptionItems.filter((_, i) => i !== index));
+  };
+
+  const updateItem = (index, field, value) => {
+    const updated = [...prescriptionItems];
+    updated[index][field] = value;
+    if (field === 'medicine_id') {
+      const selected = medicines.find((m) => String(m.id) === String(value));
+      if (selected) {
+        updated[index].medicine_name = selected.name;
+        if (selected.strength) updated[index].dosage = selected.strength;
+      }
+    }
+    setPrescriptionItems(updated);
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (!diagnosis.trim()) {
+      setError('Diagnosis is required.');
+      return;
+    }
+    setSubmitting(true);
+    setError('');
+    try {
+      await onSave({
+        patient_id: patient.id,
+        diagnosis,
+        symptoms,
+        treatment,
+        notes,
+        vitals,
+        prescriptions: prescriptionItems,
+        prescription_notes: prescriptionNotes,
+      });
+      onClose();
+    } catch (err) {
+      setError(err.message || 'Failed to save consultation.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <form className="appointment-modal modal-xl" onSubmit={handleSubmit}>
+        <div className="modal-heading">
+          <div>
+            <span className="section-kicker">CLINICAL ENCOUNTER</span>
+            <h2>New Medical Consultation</h2>
+          </div>
+          <button type="button" className="icon-button" aria-label="Close dialog" onClick={onClose}>
+            <Icon name="close" />
+          </button>
+        </div>
+
+        {error && <div style={{ background: '#fdeded', color: '#c0392b', padding: '8px 12px', borderRadius: 6, fontSize: 11, marginBottom: 14 }}>{error}</div>}
+
+        <div style={{ background: '#f8faf8', border: '1px solid #eef2ee', borderRadius: 8, padding: '10px 14px', marginBottom: 14, display: 'flex', alignItems: 'center', gap: 10 }}>
+          <Avatar initials={patient.initials} tone={patient.tone} />
+          <div>
+            <strong style={{ fontSize: 12, color: 'var(--ink)' }}>{patient.name}</strong>
+            <div style={{ fontSize: 10, color: 'var(--ink-soft)' }}>
+              {patient.id} · {patient.age} yrs · {patient.gender} · Assigned to {patient.assigned_doctor?.title || 'Current Doctor'}
+            </div>
+          </div>
+        </div>
+
+        <div className="form-row">
+          <label>
+            Primary Diagnosis *
+            <input
+              name="diagnosis"
+              value={diagnosis}
+              onChange={(e) => setDiagnosis(e.target.value)}
+              placeholder="e.g. Acute Migraine without aura, Type 2 Diabetes"
+              required
+              autoFocus
+            />
+          </label>
+          <label>
+            Reported Symptoms
+            <input
+              name="symptoms"
+              value={symptoms}
+              onChange={(e) => setSymptoms(e.target.value)}
+              placeholder="e.g. Throbbing unilateral headache, nausea"
+            />
+          </label>
+        </div>
+
+        {/* Vitals Input Row */}
+        <div style={{ margin: '10px 0', padding: '10px 12px', background: '#f9fbf9', border: '1px solid #edf1ee', borderRadius: 8 }}>
+          <span style={{ fontSize: 9, fontWeight: 700, color: '#68776e', textTransform: 'uppercase', letterSpacing: 0.5 }}>
+            Patient Vital Signs
+          </span>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 10, marginTop: 6 }}>
+            <label style={{ margin: 0 }}>
+              <span style={{ fontSize: 9 }}>Blood Pressure</span>
+              <input
+                value={vitals.bp}
+                onChange={(e) => setVitals({ ...vitals, bp: e.target.value })}
+                placeholder="120/80"
+              />
+            </label>
+            <label style={{ margin: 0 }}>
+              <span style={{ fontSize: 9 }}>Pulse Rate</span>
+              <input
+                value={vitals.pulse}
+                onChange={(e) => setVitals({ ...vitals, pulse: e.target.value })}
+                placeholder="72 bpm"
+              />
+            </label>
+            <label style={{ margin: 0 }}>
+              <span style={{ fontSize: 9 }}>Body Temp</span>
+              <input
+                value={vitals.temp}
+                onChange={(e) => setVitals({ ...vitals, temp: e.target.value })}
+                placeholder="98.6 F"
+              />
+            </label>
+            <label style={{ margin: 0 }}>
+              <span style={{ fontSize: 9 }}>Weight</span>
+              <input
+                value={vitals.weight}
+                onChange={(e) => setVitals({ ...vitals, weight: e.target.value })}
+                placeholder="70 kg"
+              />
+            </label>
+          </div>
+        </div>
+
+        <label>
+          Recommended Treatment Plan
+          <textarea
+            name="treatment"
+            value={treatment}
+            onChange={(e) => setTreatment(e.target.value)}
+            placeholder="e.g. Hydration therapy, rest, low sodium dietary adjustment"
+          />
+        </label>
+
+        <label>
+          Clinical Notes / Physician Observations
+          <textarea
+            name="notes"
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            placeholder="Confidential observations, follow-up instructions, patient compliance notes"
+          />
+        </label>
+
+        {/* Prescription Builder */}
+        <div style={{ marginTop: 14, borderTop: '1px solid #eef2ef', paddingTop: 12 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+            <div>
+              <strong style={{ fontSize: 12, color: 'var(--ink)' }}>Prescribe Medications</strong>
+              <div style={{ fontSize: 9, color: 'var(--ink-soft)' }}>
+                Prescriptions are automatically transmitted to the Pharmacy Portal for fulfillment.
+              </div>
+            </div>
+            <button
+              type="button"
+              className="soft-button"
+              style={{ height: 28, fontSize: 10 }}
+              onClick={addPrescriptionItem}
+            >
+              <Icon name="plus" size={13} /> Add Medication
+            </button>
+          </div>
+
+          {prescriptionItems.length > 0 && (
+            <div style={{ marginBottom: 12 }}>
+              {prescriptionItems.map((item, idx) => (
+                <div key={idx} className="rx-item-row">
+                  <select
+                    value={item.medicine_id}
+                    onChange={(e) => updateItem(idx, 'medicine_id', e.target.value)}
+                  >
+                    {medicines.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name} ({m.detail}) - Stock: {m.stock}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    value={item.dosage}
+                    onChange={(e) => updateItem(idx, 'dosage', e.target.value)}
+                    placeholder="Dosage (500mg)"
+                  />
+                  <input
+                    value={item.frequency}
+                    onChange={(e) => updateItem(idx, 'frequency', e.target.value)}
+                    placeholder="Frequency"
+                  />
+                  <input
+                    type="number"
+                    value={item.quantity}
+                    onChange={(e) => updateItem(idx, 'quantity', parseInt(e.target.value, 10) || 1)}
+                    placeholder="Qty"
+                    min="1"
+                    style={{ width: '100%' }}
+                  />
+                  <button
+                    type="button"
+                    className="icon-button"
+                    onClick={() => removePrescriptionItem(idx)}
+                    style={{ color: '#c0392b' }}
+                  >
+                    <Icon name="close" size={14} />
+                  </button>
+                </div>
+              ))}
+              <input
+                value={prescriptionNotes}
+                onChange={(e) => setPrescriptionNotes(e.target.value)}
+                placeholder="Prescription administration instructions (e.g. Complete full course)"
+                style={{ fontSize: 10, marginTop: 6 }}
+              />
+            </div>
+          )}
+        </div>
+
+        <div className="modal-actions">
+          <button type="button" className="cancel-button" onClick={onClose}>Cancel</button>
+          <button type="submit" className="soft-button" disabled={submitting}>
+            <Icon name="check" size={15} /> {submitting ? 'Saving Encounter...' : 'Save Consultation Record'}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
