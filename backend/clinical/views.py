@@ -5,26 +5,26 @@ from django.db.models import Q
 from django.http import HttpResponseNotAllowed
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
-from hospital.models import (UserProfile, Patient, DoctorAssignment, Appointment, Consultation, Medicine, Prescription, PrescriptionItem, PatientConsent, MedicalReport)
-from hospital.serializers import PatientRegistrationSerializer, AppointmentInputSerializer, ConsultationInputSerializer, PrescriptionInputSerializer
-from hospital.api.common import json_response, get_request_user, parse_body, patient_accessible_by_doctor, record_audit, patient_payload
+from hospital.models import (UserProfile, Patient, DoctorAssignment, Appointment, Consultation, Medicine, Prescription, PrescriptionItem, PatientConsent, MedicalReport, HospitalOrganization)
+from hospital.serializers import PatientRegistrationSerializer, AppointmentInputSerializer, AppointmentUpdateInputSerializer, ConsultationInputSerializer, PrescriptionInputSerializer
+from hospital.api.common import json_response, get_request_user, parse_body, patient_accessible_by_doctor, record_audit, patient_payload, receptionist_hospital
 
 
 def reception_overview(request):
-    today = timezone.now().date()
-    total_patients = Patient.objects.count()
-    today_appointments = Appointment.objects.filter(date=today)
-    checked_in = today_appointments.filter(status='In progress').count()
-    waiting = today_appointments.filter(status='Waiting').count()
-    completed = today_appointments.filter(status='Completed').count()
-    scheduled = today_appointments.count()
-
+    hospital = receptionist_hospital(get_request_user(request))
+    if not hospital:
+        return json_response({'error': 'Receptionist is not assigned to a hospital.'}, status=403)
+    today = timezone.localdate()
+    appointments = Appointment.objects.filter(patient__hospital=hospital)
+    patients = Patient.objects.filter(hospital=hospital)
     return json_response({
-        'total_patients': total_patients,
-        'checked_in': checked_in,
-        'waiting': waiting,
-        'completed': completed,
-        'scheduled_today': scheduled,
+        'total_patients': patients.count(),
+        'scheduled_today': appointments.filter(date=today).count(),
+        'upcoming_appointments': appointments.filter(date__gt=today, status__in=['Scheduled', 'Confirmed']).count(),
+        'completed': appointments.filter(status='Completed').count(),
+        'cancelled': appointments.filter(status='Cancelled').count(),
+        'checked_in': appointments.filter(date=today, status='In Progress').count(),
+        'recent_patients': [patient_payload(p, get_request_user(request)) for p in patients.order_by('-created_at')[:5]],
     })
 
 
@@ -36,6 +36,11 @@ def patients_list_create(request):
 
         qs = Patient.objects.all().select_related('assigned_doctor')
         req_user = get_request_user(request)
+        if req_user and req_user.role == 'receptionist':
+            hospital = receptionist_hospital(req_user)
+            if not hospital:
+                return json_response({'error': 'Receptionist is not assigned to a hospital.'}, status=403)
+            qs = qs.filter(hospital=hospital)
         if req_user and req_user.role == 'doctor':
             qs = qs.filter(
                 Q(assigned_doctor=req_user)
@@ -57,10 +62,12 @@ def patients_list_create(request):
         return json_response([patient_payload(p, req_user) for p in qs])
 
     elif request.method == 'POST':
-        # Receptionist or admin role check
         req_user = get_request_user(request)
-        if req_user and req_user.role not in ['receptionist', 'doctor']:
+        if not req_user or req_user.role != 'receptionist':
             return json_response({'error': 'Permission denied: Only receptionists can register patients'}, status=403)
+        hospital = receptionist_hospital(req_user)
+        if not hospital:
+            return json_response({'error': 'Receptionist is not assigned to a hospital.'}, status=403)
 
         serializer = PatientRegistrationSerializer(data=parse_body(request))
         if not serializer.is_valid():
@@ -68,21 +75,44 @@ def patients_list_create(request):
         data = serializer.validated_data
         name = data['name'].strip()
 
+        contact_match = Q()
+        has_contact = False
+        if data.get('phone'):
+            contact_match |= Q(phone__iexact=data['phone'].strip())
+            has_contact = True
+        if data.get('email'):
+            contact_match |= Q(email__iexact=data['email'].strip())
+            has_contact = True
+        duplicates = Patient.objects.filter(hospital=hospital, name__iexact=name)
+        if has_contact:
+            duplicates = duplicates.filter(contact_match)
+        else:
+            duplicates = duplicates.filter(age=data.get('age'), gender=data.get('gender'))
+        existing = duplicates.first()
+        if existing:
+            return json_response({'error': f"A matching patient already exists ({existing.patient_id}). Search the patient directory and use that record."}, status=409)
+
         # Generate unique patient ID: PT-XXXX
         last_patient = Patient.objects.order_by('-id').first()
         next_num = 2082 if not last_patient else (2080 + last_patient.id + 1)
-        patient_id = data.get('patient_id') or f"PT-{next_num}"
+        patient_id = f"PT-{next_num}"
+        while Patient.objects.filter(patient_id=patient_id).exists():
+            next_num += 1
+            patient_id = f"PT-{next_num}"
 
         doctor = None
         doc_id = data.get('doctor_id') or data.get('assigned_doctor_id')
         if doc_id:
-            doctor = UserProfile.objects.filter(id=doc_id, role='doctor').first()
+            doctor = hospital.doctors.filter(id=doc_id, role='doctor').first()
+            if not doctor:
+                return json_response({'error': 'Choose a doctor registered with your hospital.'}, status=400)
 
         tones = ['rose', 'peach', 'lavender', 'blue', 'green', 'yellow']
         tone = data.get('tone') or tones[next_num % len(tones)]
 
         patient = Patient.objects.create(
             patient_id=patient_id,
+            hospital=hospital,
             name=name,
             tone=tone,
             age=int(data.get('age', 30)),
@@ -118,8 +148,13 @@ def patient_detail(request, patient_id):
     if not patient:
         return json_response({'error': 'Patient not found'}, status=404)
 
+    req_user = get_request_user(request)
+    if req_user and req_user.role == 'receptionist':
+        hospital = receptionist_hospital(req_user)
+        if not hospital or patient.hospital_id != hospital.id:
+            return json_response({'error': 'Patient record not found.'}, status=404)
+
     if request.method == 'GET':
-        req_user = get_request_user(request)
         if req_user and req_user.role == 'doctor' and not patient_accessible_by_doctor(patient, req_user):
             return json_response({'error': 'You do not have assigned or consented access to this patient.'}, status=403)
         if req_user and req_user.role == 'patient' and patient.user_id != req_user.user_id:
@@ -131,7 +166,6 @@ def patient_detail(request, patient_id):
         return json_response(data)
 
     elif request.method in ['PUT', 'PATCH']:
-        req_user = get_request_user(request)
         if not req_user or req_user.role not in ['receptionist', 'doctor', 'patient']:
             return json_response({'error': 'Permission denied: Cannot modify patient information'}, status=403)
         if req_user.role == 'doctor' and not patient_accessible_by_doctor(patient, req_user):
@@ -160,12 +194,17 @@ def patient_assign_doctor(request, patient_id):
         return HttpResponseNotAllowed(['POST'])
 
     req_user = get_request_user(request)
-    if req_user and req_user.role not in ['receptionist', 'doctor']:
+    if not req_user or req_user.role != 'receptionist':
         return json_response({'error': 'Permission denied: Only receptionists can assign doctors'}, status=403)
+    hospital = receptionist_hospital(req_user)
+    if not hospital:
+        return json_response({'error': 'Receptionist is not assigned to a hospital.'}, status=403)
 
     patient = Patient.objects.filter(Q(patient_id=patient_id) | Q(id__iexact=patient_id if patient_id.isdigit() else 0)).first()
     if not patient:
         return json_response({'error': 'Patient not found'}, status=404)
+    if patient.hospital_id != hospital.id:
+        return json_response({'error': 'Patient record not found.'}, status=404)
 
     data = parse_body(request)
     doctor_id = data.get('doctor_id')
@@ -174,7 +213,7 @@ def patient_assign_doctor(request, patient_id):
     if not doctor_id:
         return json_response({'error': 'Doctor ID is required for assignment'}, status=400)
 
-    doctor = UserProfile.objects.filter(id=doctor_id, role='doctor').first()
+    doctor = hospital.doctors.filter(id=doctor_id, role='doctor').first()
     if not doctor:
         return json_response({'error': 'Selected doctor not found or is not registered as a doctor'}, status=404)
 
@@ -214,6 +253,11 @@ def appointments_list_create(request):
         req_user = get_request_user(request)
         if req_user and req_user.role == 'doctor':
             qs = qs.filter(doctor=req_user)
+        elif req_user and req_user.role == 'receptionist':
+            hospital = receptionist_hospital(req_user)
+            if not hospital:
+                return json_response({'error': 'Receptionist is not assigned to a hospital.'}, status=403)
+            qs = qs.filter(patient__hospital=hospital)
         if q:
             qs = qs.filter(
                 Q(patient__name__icontains=q) |
@@ -240,24 +284,19 @@ def appointments_list_create(request):
             return json_response({'error': serializer.errors}, status=400)
         data = serializer.validated_data
         req_user = get_request_user(request)
-        patient_name = data.get('patient', '').strip()
-        patient_id_val = data.get('patient_id')
+        if not req_user or req_user.role not in ['doctor', 'receptionist']:
+            return json_response({'error': 'Permission denied.'}, status=403)
+        patient_id_val = data['patient_id']
         time_val = data['time'].strftime('%I:%M %p')
-
-        if not patient_name and not patient_id_val:
-            return json_response({'error': 'Patient name or ID is required'}, status=400)
-        if not time_val:
-            return json_response({'error': 'Appointment time is required'}, status=400)
-
-        # Find or create patient
-        patient = None
-        if patient_id_val:
-            patient = Patient.objects.filter(patient_id=patient_id_val).first()
-        if not patient and patient_name:
-            patient = Patient.objects.filter(name__iexact=patient_name).first()
-
+        hospital = receptionist_hospital(req_user) if req_user.role == 'receptionist' else None
+        if req_user.role == 'receptionist' and not hospital:
+            return json_response({'error': 'Receptionist is not assigned to a hospital.'}, status=403)
+        patients_qs = Patient.objects.all()
+        if hospital:
+            patients_qs = patients_qs.filter(hospital=hospital)
+        patient = patients_qs.filter(patient_id=patient_id_val).first()
         if not patient:
-            return json_response({'error': 'Register the patient before scheduling an appointment.'}, status=404)
+            return json_response({'error': 'Patient not found in this hospital. Search or register the patient first.'}, status=404)
 
         # Doctor
         doctor = None
@@ -266,33 +305,26 @@ def appointments_list_create(request):
             doctor = req_user
             if not patient_accessible_by_doctor(patient, doctor):
                 return json_response({'error': 'You do not have assigned or consented access to this patient.'}, status=403)
-        elif doc_id:
-            doctor = UserProfile.objects.filter(id=doc_id, role='doctor').first()
+        else:
+            doctor = hospital.doctors.filter(id=doc_id, role='doctor', is_available=True).first() if doc_id else None
             if not doctor:
-                return json_response({'error': 'Selected doctor is not available.'}, status=404)
-        if not doctor and patient.assigned_doctor:
-            doctor = patient.assigned_doctor
-        if not doctor:
-            doctor = UserProfile.objects.filter(role='doctor').first()
-        if not doctor:
-            return json_response({'error': 'No doctor is available to schedule this appointment.'}, status=400)
+                return json_response({'error': 'Select an available doctor registered with this hospital.'}, status=400)
 
-        appt_date = data.get('date', timezone.now().date())
-
-        reason = data.get('reason', 'Consultation')
-        detail = data.get('detail') or f"{reason} · {doctor.specialization if doctor else 'General medicine'}"
+        reason = data.get('reason', 'Consultation').strip()
+        detail = data.get('detail') or f"{reason} · {doctor.specialization}"
 
         appointment = Appointment.objects.create(
             patient=patient,
             doctor=doctor,
-            date=appt_date,
+            date=data['date'],
             time=time_val,
             visit_type=reason,
             detail=detail,
-            status=data.get('status', 'Confirmed'),
-            notes=data.get('notes', '')
+            status='Scheduled',
+            priority=data.get('priority', 'Normal'),
+            notes=data.get('notes', ''),
         )
-
+        record_audit(request, 'BOOK_APPOINTMENT', 'Appointment', appointment.appointment_code, patient)
         return json_response(appointment.to_dict(), status=201)
 
     return HttpResponseNotAllowed(['GET', 'POST'])
@@ -308,17 +340,47 @@ def appointment_update_status(request, appt_id):
         return json_response({'error': 'Appointment not found'}, status=404)
 
     req_user = get_request_user(request)
-    if req_user.role == 'doctor' and appointment.doctor_id != req_user.id:
-        return json_response({'error': 'You cannot update another doctor’s appointment.'}, status=403)
-
-    data = parse_body(request)
-    new_status = data.get('status')
-    valid_statuses = {key for key, _ in Appointment.STATUS_CHOICES}
-    if new_status not in valid_statuses:
-        return json_response({'error': 'A valid appointment status is required.'}, status=400)
-    appointment.status = new_status
+    serializer = AppointmentUpdateInputSerializer(data=parse_body(request), partial=True)
+    if not serializer.is_valid() or not serializer.validated_data:
+        return json_response({'error': serializer.errors or 'Provide appointment changes.'}, status=400)
+    changes = serializer.validated_data
+    if req_user.role == 'doctor':
+        if appointment.doctor_id != req_user.id:
+            return json_response({'error': 'You cannot update another doctor’s appointment.'}, status=403)
+        if set(changes) != {'status'} or changes['status'] != 'In Progress':
+            return json_response({'error': 'Doctors may only start an eligible appointment. Complete it by saving the consultation workspace.'}, status=400)
+        if appointment.status not in ['Scheduled', 'Confirmed']:
+            return json_response({'error': 'This appointment cannot be started in its current status.'}, status=409)
+        appointment.status = 'In Progress'
+    elif req_user.role == 'receptionist':
+        hospital = receptionist_hospital(req_user)
+        if not hospital or appointment.patient.hospital_id != hospital.id:
+            return json_response({'error': 'Appointment not found in this hospital.'}, status=404)
+        if appointment.status in ['Completed', 'Cancelled', 'No Show']:
+            return json_response({'error': 'This appointment is no longer editable.'}, status=409)
+        new_status = changes.pop('status', None)
+        if new_status and new_status not in ['Scheduled', 'Confirmed', 'Cancelled', 'No Show']:
+            return json_response({'error': 'Receptionists may schedule, confirm, cancel, or mark a no-show.'}, status=400)
+        if 'doctor_id' in changes:
+            doctor = hospital.doctors.filter(id=changes.pop('doctor_id'), role='doctor', is_available=True).first()
+            if not doctor:
+                return json_response({'error': 'Select an available doctor registered with this hospital.'}, status=400)
+            appointment.doctor = doctor
+        if 'date' in changes:
+            appointment.date = changes.pop('date')
+        if 'time' in changes:
+            appointment.time = changes.pop('time').strftime('%I:%M %p')
+        if 'reason' in changes:
+            appointment.visit_type = changes.pop('reason')
+            appointment.detail = f"{appointment.visit_type} · {appointment.doctor.specialization}"
+        for field, value in changes.items():
+            setattr(appointment, field, value)
+        if new_status:
+            appointment.status = new_status
+    else:
+        return json_response({'error': 'Permission denied.'}, status=403)
     appointment.save()
-    record_audit(request, 'UPDATE_APPOINTMENT_STATUS', 'Appointment', appointment.id, appointment.patient)
+    record_audit(request, 'UPDATE_APPOINTMENT_STATUS', 'Appointment', appointment.appointment_code, appointment.patient)
 
     return json_response(appointment.to_dict())
 
@@ -335,7 +397,7 @@ def doctor_dashboard(request):
 
     today_appointments = doctor.appointments.filter(date=today)
     upcoming_appointments = doctor.appointments.filter(
-        Q(date__gt=today) | Q(date=today, status__in=['Waiting', 'In progress', 'Confirmed'])
+        Q(date__gt=today) | Q(date=today, status__in=['Scheduled', 'Confirmed', 'In Progress'])
     ).order_by('date', 'time')[:6]
 
     recent_consultations = doctor.consultations.order_by('-consultation_date')[:5]
@@ -381,12 +443,14 @@ def doctor_patient_history(request, patient_id):
     consultations = patient.consultations.order_by('-consultation_date')
     prescriptions = patient.prescriptions.order_by('-created_at')
     appointments = patient.appointments.order_by('-date', '-created_at')
+    reports = patient.reports.order_by('-recorded_at')
 
     return json_response({
         'patient': patient.to_dict(),
         'consultations': [c.to_dict() for c in consultations],
         'prescriptions': [p.to_dict() for p in prescriptions],
         'appointments': [a.to_dict() for a in appointments],
+        'reports': [{'id': r.id, 'title': r.title, 'report_type': r.report_type, 'recorded_at': r.recorded_at.isoformat(), 'uploaded_by': r.uploaded_by.title} for r in reports],
     })
 
 
@@ -500,9 +564,8 @@ def doctor_create_consultation(request):
         appointment = Appointment.objects.filter(id=data['appointment_id'], doctor=doctor, patient=patient).first()
         if not appointment:
             return json_response({'error': 'Appointment not found for this patient and doctor.'}, status=404)
-        if appointment:
-            appointment.status = 'Completed'
-            appointment.save()
+        if appointment.status != 'In Progress':
+            return json_response({'error': 'Start this appointment before completing its consultation.'}, status=409)
 
     # Update patient condition to latest diagnosis
     patient.condition = diagnosis
@@ -547,7 +610,15 @@ def doctor_create_consultation(request):
                 instructions=item.get('instructions', '')
             )
 
+    if appointment:
+        appointment.status = 'Completed'
+        appointment.completed_at = timezone.now()
+        appointment.save(update_fields=['status', 'completed_at', 'updated_at'])
+        record_audit(request, 'COMPLETE_APPOINTMENT', 'Appointment', appointment.appointment_code, patient)
+
     result = consultation.to_dict()
+    if appointment:
+        result['appointment'] = appointment.to_dict()
     if created_prescription:
         result['prescription'] = created_prescription.to_dict()
     return json_response(result, status=201)

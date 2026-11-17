@@ -361,7 +361,7 @@ class Command(BaseCommand):
                 'time': '09:40 AM',
                 'detail': 'Follow-up · General medicine',
                 'visit_type': 'Follow-up',
-                'status': 'In progress',
+                'status': 'In Progress',
             },
             {
                 'patient': patients['PT-2079'],
@@ -388,7 +388,7 @@ class Command(BaseCommand):
                 'time': '11:45 AM',
                 'detail': 'Follow-up · Endocrinology',
                 'visit_type': 'Follow-up',
-                'status': 'Waiting',
+                'status': 'Scheduled',
             },
         ]
 

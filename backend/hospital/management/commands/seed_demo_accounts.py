@@ -35,6 +35,17 @@ class Command(BaseCommand):
             profile=hospital_profile, defaults={'name': 'Suju Hospital', 'address': '', 'phone': ''}
         )
         organization.doctors.add(*UserProfile.objects.filter(role='doctor'))
+        receptionist_user, _ = User.objects.get_or_create(username='receptionist.alex')
+        receptionist_user.set_password('test123')
+        receptionist_user.first_name = 'Alex'
+        receptionist_user.last_name = 'Rivera'
+        receptionist_user.is_active = True
+        receptionist_user.save()
+        receptionist, _ = UserProfile.objects.update_or_create(user=receptionist_user, defaults={
+            'role': 'receptionist', 'title': 'Alex Rivera', 'specialization': 'Front Desk Coordinator',
+            'department': 'Reception & Patient Services', 'avatar_initials': 'AR', 'avatar_tone': 'peach', 'is_available': True,
+        })
+        organization.receptionists.add(*UserProfile.objects.filter(role='receptionist'))
 
         # Attach only the project's explicit sample dataset; never claim unrelated records.
         patients = Patient.objects.filter(patient_id__in=['PT-2081', 'PT-2079', 'PT-2078', 'PT-2077', 'PT-2075', 'PT-2072'])
@@ -50,5 +61,5 @@ class Command(BaseCommand):
         Prescription.objects.filter(patient__hospital=organization).update(doctor=doctor)
 
         self.stdout.write(self.style.SUCCESS(
-            'Demo accounts ready: doctor saroj.thapa / test123; hospital suju / test123.'
+            'Demo accounts ready: doctor saroj.thapa / test123; hospital suju / test123; receptionist.alex / test123.'
         ))

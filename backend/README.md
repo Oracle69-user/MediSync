@@ -32,7 +32,7 @@ python manage.py migrate
 python manage.py createsuperuser
 ```
 
-After migrations, run `python manage.py seed_demo_accounts` to create the hackathon accounts: doctor `saroj.thapa` / `test123` and hospital `suju` / `test123`. Passwords are saved through Django's password hasher. The command is idempotent and only associates the repository's known sample patients with Suju Hospital; it does not claim unrelated patient records.
+After migrations, run `python manage.py seed_demo_accounts` to create the hackathon accounts: doctor `saroj.thapa` / `test123`, hospital `suju` / `test123`, and receptionist `receptionist.alex` / `test123`. Passwords are saved through Django's password hasher. The command is idempotent and only associates the repository's known sample patients with Suju Hospital; it does not claim unrelated patient records.
 
 To populate the existing sample patient, appointment, inventory, and clinical history records first, set a unique `MEDISYNC_SEED_PASSWORD` (at least 12 characters) and run `python manage.py seed_data`, then run `python manage.py seed_demo_accounts`. The demo accounts are for local hackathon presentations only; do not use their fixed passwords in a deployed environment.
 
@@ -44,6 +44,7 @@ Run the backend with `python manage.py runserver 127.0.0.1:8000`. The React app 
 - `POST /api/auth/register/` creates a patient account and patient record. Staff accounts must be created by an administrator.
 - `POST /api/auth/refresh/` rotates JWTs. `POST /api/auth/logout/` blacklists the current refresh token.
 - Clinical workflows live under `/api/patients/`, `/api/appointments/`, and `/api/doctor/`.
+- Receptionists manage their hospital's patients and appointments. Appointments move from `Scheduled` or `Confirmed` to `In Progress` when the assigned doctor starts the visit, then to `Completed` when the doctor saves the consultation. The completion timestamp and consultation are stored together.
 - Inventory and fulfillment live under `/api/medicines/` and `/api/pharmacy/`.
 - OpenAPI schema: `/api/schema/`; interactive docs: `/api/docs/`; ReDoc: `/api/redoc/`.
 

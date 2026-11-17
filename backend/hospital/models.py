@@ -134,12 +134,14 @@ class DoctorAssignment(models.Model):
 
 class Appointment(models.Model):
     STATUS_CHOICES = [
-        ('Waiting', 'Waiting'),
-        ('In progress', 'In progress'),
+        ('Scheduled', 'Scheduled'),
         ('Confirmed', 'Confirmed'),
+        ('In Progress', 'In Progress'),
         ('Completed', 'Completed'),
         ('Cancelled', 'Cancelled'),
+        ('No Show', 'No Show'),
     ]
+    PRIORITY_CHOICES = [('Normal', 'Normal'), ('Urgent', 'Urgent')]
 
     patient = models.ForeignKey(Patient, on_delete=models.CASCADE, related_name='appointments')
     doctor = models.ForeignKey(UserProfile, on_delete=models.CASCADE, related_name='appointments')
@@ -147,14 +149,21 @@ class Appointment(models.Model):
     time = models.CharField(max_length=20) # e.g. "09:40 AM"
     detail = models.CharField(max_length=200, blank=True)
     visit_type = models.CharField(max_length=50, default='Consultation')
-    status = models.CharField(max_length=30, choices=STATUS_CHOICES, default='Confirmed')
+    status = models.CharField(max_length=30, choices=STATUS_CHOICES, default='Scheduled')
+    priority = models.CharField(max_length=10, choices=PRIORITY_CHOICES, default='Normal')
     notes = models.TextField(blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    @property
+    def appointment_code(self):
+        return f"APT-{self.pk:06d}" if self.pk else None
 
     def to_dict(self):
         return {
             'id': self.id,
+            'appointment_id': self.appointment_code,
             'patient': self.patient.name,
             'patient_id': self.patient.patient_id,
             'patient_pk': self.patient.id,
@@ -167,7 +176,9 @@ class Appointment(models.Model):
             'detail': self.detail or f"{self.visit_type} · {self.doctor.specialization}",
             'visit_type': self.visit_type,
             'status': self.status,
+            'priority': self.priority,
             'notes': self.notes,
+            'completed_at': self.completed_at.isoformat() if self.completed_at else None,
             'created_at': self.created_at.isoformat(),
         }
 
@@ -391,6 +402,7 @@ class HospitalOrganization(models.Model):
     """Organization identity attached to a hospital-role account."""
     profile = models.OneToOneField(UserProfile, on_delete=models.CASCADE, related_name='hospital_organization')
     doctors = models.ManyToManyField(UserProfile, blank=True, related_name='hospitals')
+    receptionists = models.ManyToManyField(UserProfile, blank=True, related_name='reception_hospitals')
     name = models.CharField(max_length=180)
     address = models.CharField(max_length=255, blank=True)
     phone = models.CharField(max_length=30, blank=True)

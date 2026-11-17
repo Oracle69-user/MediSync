@@ -1,7 +1,7 @@
 from django.db.models import Q
 from django.http import JsonResponse
 from django.utils import timezone
-from hospital.models import AuditLog, PatientConsent, UserProfile
+from hospital.models import AuditLog, HospitalOrganization, PatientConsent, UserProfile
 
 
 def json_response(data, status=200):
@@ -34,9 +34,16 @@ def parse_body(request):
 def patient_accessible_by_doctor(patient, profile):
     return bool(
         patient.assigned_doctor_id == profile.id
+        or patient.appointments.filter(doctor=profile).exclude(status__in=['Cancelled', 'No Show']).exists()
         or PatientConsent.objects.filter(patient=patient, granted_to=profile, revoked_at__isnull=True)
           .filter(Q(expires_at__isnull=True) | Q(expires_at__gt=timezone.now())).exists()
     )
+
+
+def receptionist_hospital(profile):
+    if not profile or profile.role != 'receptionist':
+        return None
+    return HospitalOrganization.objects.filter(receptionists=profile).first()
 
 
 def record_audit(request, action, resource_type, resource_id='', patient=None):

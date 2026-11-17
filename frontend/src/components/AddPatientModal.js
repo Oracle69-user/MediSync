@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Icon } from './common';
 
-export function AddPatientModal({ doctors = [], onClose, onAdd, context = 'FRONT DESK INTAKE' }) {
+export function AddPatientModal({ doctors = [], patients = [], onClose, onAdd, context = 'FRONT DESK INTAKE' }) {
   const [formData, setFormData] = useState({
     name: '',
     age: '',
@@ -17,6 +17,12 @@ export function AddPatientModal({ doctors = [], onClose, onAdd, context = 'FRONT
   });
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const duplicate = patients.find((patient) => {
+    const sameName = patient.name?.trim().toLowerCase() === formData.name.trim().toLowerCase();
+    if (!sameName || !formData.name.trim()) return false;
+    if (formData.phone.trim()) return patient.phone?.trim() === formData.phone.trim();
+    return Number(patient.age) === Number(formData.age) && patient.gender === formData.gender;
+  });
 
   const handleChange = (e) => {
     setFormData({ ...formData, [e.target.name]: e.target.value });
@@ -30,6 +36,10 @@ export function AddPatientModal({ doctors = [], onClose, onAdd, context = 'FRONT
     }
     if (!formData.age || Number(formData.age) <= 0) {
       setError('Please enter a valid age');
+      return;
+    }
+    if (duplicate) {
+      setError(`This patient may already be registered (${duplicate.id}). Find the existing record and book the appointment there.`);
       return;
     }
     setSubmitting(true);
@@ -61,6 +71,7 @@ export function AddPatientModal({ doctors = [], onClose, onAdd, context = 'FRONT
         </div>
 
         {error && <div style={{ background: '#fdeded', color: '#c0392b', padding: '8px 12px', borderRadius: 6, fontSize: 11, marginBottom: 14 }}>{error}</div>}
+        {duplicate && !error && <div role="status" style={{ background: '#fff6e9', color: '#805b28', padding: '8px 12px', borderRadius: 6, fontSize: 11, marginBottom: 14 }}>Possible existing patient: {duplicate.name} · {duplicate.id}. Check the patient directory before registering.</div>}
 
         <label>
           Full Name *
@@ -191,7 +202,7 @@ export function AddPatientModal({ doctors = [], onClose, onAdd, context = 'FRONT
 
         <div className="modal-actions">
           <button type="button" className="cancel-button" onClick={onClose}>Cancel</button>
-          <button type="submit" className="soft-button" disabled={submitting}>
+          <button type="submit" className="soft-button" disabled={submitting || Boolean(duplicate)}>
             <Icon name="plus" size={16} /> {submitting ? 'Registering...' : 'Register Patient'}
           </button>
         </div>

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Icon, Avatar } from './common';
 
-export function NewConsultationModal({ patient, medicines = [], onClose, onSave }) {
+export function NewConsultationModal({ patient, medicines = [], appointment = null, patientHistory = null, onClose, onSave }) {
   const [symptoms, setSymptoms] = useState('');
   const [diagnosis, setDiagnosis] = useState(patient?.condition || '');
   const [treatment, setTreatment] = useState('');
@@ -64,6 +64,7 @@ export function NewConsultationModal({ patient, medicines = [], onClose, onSave 
     try {
       await onSave({
         patient_id: patient.id,
+        ...(appointment ? { appointment_id: appointment.id } : {}),
         diagnosis,
         symptoms,
         treatment,
@@ -85,13 +86,22 @@ export function NewConsultationModal({ patient, medicines = [], onClose, onSave 
       <form className="appointment-modal modal-xl" onSubmit={handleSubmit}>
         <div className="modal-heading">
           <div>
-            <span className="section-kicker">CLINICAL ENCOUNTER</span>
-            <h2>New Medical Consultation</h2>
+            <span className="section-kicker">{appointment ? `APPOINTMENT WORKSPACE · ${appointment.appointment_id}` : 'CLINICAL ENCOUNTER'}</span>
+            <h2>{appointment ? 'Patient appointment workspace' : 'New Medical Consultation'}</h2>
           </div>
           <button type="button" className="icon-button" aria-label="Close dialog" onClick={onClose}>
             <Icon name="close" />
           </button>
         </div>
+
+        {appointment && <section className="appointment-history-context" aria-label="Patient clinical history">
+          <h3>Available medical history</h3>
+          <div className="appointment-history-columns">
+            <div><strong>Previous consultations</strong>{patientHistory?.consultations?.length ? patientHistory.consultations.slice(0, 3).map((item) => <p key={item.id}>{item.formatted_date} · {item.diagnosis}</p>) : <p>No previous consultations.</p>}</div>
+            <div><strong>Previous prescriptions</strong>{patientHistory?.prescriptions?.length ? patientHistory.prescriptions.slice(0, 3).map((item) => <p key={item.id}>{item.prescription_number} · {item.items?.map((line) => line.medicine_name).join(', ')}</p>) : <p>No previous prescriptions.</p>}</div>
+            <div><strong>Medical reports</strong>{patientHistory?.reports?.length ? patientHistory.reports.slice(0, 3).map((item) => <p key={item.id}>{item.title} · {item.report_type}</p>) : <p>No medical reports.</p>}</div>
+          </div>
+        </section>}
 
         {error && <div style={{ background: '#fdeded', color: '#c0392b', padding: '8px 12px', borderRadius: 6, fontSize: 11, marginBottom: 14 }}>{error}</div>}
 
@@ -263,7 +273,7 @@ export function NewConsultationModal({ patient, medicines = [], onClose, onSave 
         <div className="modal-actions">
           <button type="button" className="cancel-button" onClick={onClose}>Cancel</button>
           <button type="submit" className="soft-button" disabled={submitting}>
-            <Icon name="check" size={15} /> {submitting ? 'Saving Encounter...' : 'Save Consultation Record'}
+            <Icon name="check" size={15} /> {submitting ? (appointment ? 'Completing Appointment...' : 'Saving Encounter...') : appointment ? 'Complete Appointment' : 'Save Consultation Record'}
           </button>
         </div>
       </form>

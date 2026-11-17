@@ -49,20 +49,36 @@ class PatientAccountRegistrationSerializer(serializers.Serializer):
 
 
 class AppointmentInputSerializer(serializers.Serializer):
-    patient_id = serializers.CharField(required=False, allow_blank=True)
-    patient = serializers.CharField(required=False, allow_blank=True)
+    patient_id = serializers.CharField()
     doctor_id = serializers.IntegerField(required=False, allow_null=True)
-    date = serializers.DateField(required=False)
+    date = serializers.DateField()
     time = serializers.TimeField()
     reason = serializers.CharField(max_length=50, required=False, default='Consultation')
     detail = serializers.CharField(max_length=200, required=False, allow_blank=True)
-    status = serializers.ChoiceField(choices=['Waiting', 'In progress', 'Confirmed', 'Completed', 'Cancelled'], required=False, default='Confirmed')
     notes = serializers.CharField(required=False, allow_blank=True)
+    priority = serializers.ChoiceField(choices=['Normal', 'Urgent'], required=False, default='Normal')
 
-    def validate(self, attrs):
-        if not attrs.get('patient_id') and not attrs.get('patient'):
-            raise serializers.ValidationError('A registered patient ID is required.')
-        return attrs
+    def validate_date(self, value):
+        from django.utils import timezone
+        if value < timezone.localdate():
+            raise serializers.ValidationError('Appointments cannot be booked in the past.')
+        return value
+
+
+class AppointmentUpdateInputSerializer(serializers.Serializer):
+    date = serializers.DateField(required=False)
+    time = serializers.TimeField(required=False)
+    doctor_id = serializers.IntegerField(required=False)
+    reason = serializers.CharField(max_length=50, required=False)
+    notes = serializers.CharField(required=False, allow_blank=True)
+    priority = serializers.ChoiceField(choices=['Normal', 'Urgent'], required=False)
+    status = serializers.ChoiceField(choices=['Scheduled', 'Confirmed', 'In Progress', 'Completed', 'Cancelled', 'No Show'], required=False)
+
+    def validate_date(self, value):
+        from django.utils import timezone
+        if value < timezone.localdate():
+            raise serializers.ValidationError('Appointments cannot be rescheduled in the past.')
+        return value
 
 
 class PrescriptionItemInputSerializer(serializers.Serializer):

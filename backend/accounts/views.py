@@ -10,6 +10,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from hospital.models import Patient, UserProfile
 from hospital.serializers import PatientAccountRegistrationSerializer
 from hospital.api.common import json_response, get_request_user, parse_body
+from hospital.api.common import receptionist_hospital
 
 
 @csrf_exempt
@@ -102,7 +103,14 @@ def list_users(request):
 
 
 def list_doctors(request):
-    doctors = UserProfile.objects.filter(role='doctor')
+    profile = get_request_user(request)
+    if profile and profile.role == 'receptionist':
+        hospital = receptionist_hospital(profile)
+        if not hospital:
+            return json_response({'error': 'Receptionist is not assigned to a hospital.'}, status=403)
+        doctors = hospital.doctors.filter(role='doctor')
+    else:
+        doctors = UserProfile.objects.filter(role='doctor')
     result = []
     for doc in doctors:
         d = doc.to_dict()
