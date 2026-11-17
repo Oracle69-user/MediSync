@@ -17,7 +17,7 @@ urlpatterns = [
     path('pharmacy/customers/', endpoint(views.pharmacy_customers, ['GET']), name='pharmacy_customers'),
     path('pharmacy/commerce/', endpoint(views.pharmacy_commerce, ['GET']), name='pharmacy_commerce'),
     path('pharmacy/import-template/', views.import_template, name='pharmacy_import_template'),
-    path('pharmacy/import-stock/', views.import_stock, name='pharmacy_import_stock'),
+    path('pharmacy/import-stock/', endpoint(views.import_stock, ['POST']), name='pharmacy_import_stock'),
     path('pharmacy/checkout/', endpoint(views.pharmacy_checkout, ['POST']), name='pharmacy_checkout'),
 
     # Medicine CRUD

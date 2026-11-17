@@ -11,7 +11,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from .models import (
     UserProfile, Patient, Appointment, Consultation, Medicine,
     StockTransaction, Prescription, PrescriptionItem, PatientConsent,
-    HospitalOrganization, MedicalReport,
+    HospitalOrganization, MedicalReport, MedicineBatch,
 )
 
 
@@ -175,6 +175,37 @@ class HospitalSystemTests(TestCase):
         self.med_amox.refresh_from_db()
         self.assertEqual(self.med_amox.stock, 115)
         self.assertTrue(StockTransaction.objects.filter(medicine=self.med_amox).exists())
+
+    def test_prescription_fulfillment_combines_duplicate_medicine_lines_and_tracks_batch_balances(self):
+        today = timezone.localdate()
+        first_batch = MedicineBatch.objects.create(
+            medicine=self.med_amox, batch_number='B-FIRST', expiry_date=today + timedelta(days=1),
+            quantity_received=5, quantity_on_hand=5, unit_cost=Decimal('7.00'), selling_price=Decimal('12.50'),
+        )
+        second_batch = MedicineBatch.objects.create(
+            medicine=self.med_amox, batch_number='B-SECOND', expiry_date=today + timedelta(days=2),
+            quantity_received=8, quantity_on_hand=8, unit_cost=Decimal('7.00'), selling_price=Decimal('12.50'),
+        )
+        prescription = Prescription.objects.create(
+            prescription_number='RX-DUPLICATE-MED', patient=self.patient, doctor=self.doc,
+        )
+        for quantity in (7, 6):
+            PrescriptionItem.objects.create(
+                prescription=prescription, medicine=self.med_amox, dosage='500mg',
+                frequency='Twice daily', duration='5 days', quantity_prescribed=quantity,
+            )
+
+        response = self.client.post(
+            f'/api/pharmacy/prescriptions/{prescription.id}/fulfill/', **self.auth(self.pharma_token)
+        )
+
+        self.assertEqual(response.status_code, 200)
+        first_batch.refresh_from_db()
+        second_batch.refresh_from_db()
+        self.med_amox.refresh_from_db()
+        self.assertEqual((first_batch.quantity_on_hand, second_batch.quantity_on_hand), (0, 0))
+        self.assertEqual(self.med_amox.stock, 87)
+        self.assertEqual(list(StockTransaction.objects.filter(reference='Prescription RX-DUPLICATE-MED').values_list('balance_after', flat=True)), [95, 87])
 
     def test_demo_accounts_authenticate_and_open_role_scoped_dashboards(self):
         call_command('seed_demo_accounts', verbosity=0)

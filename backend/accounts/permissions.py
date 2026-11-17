@@ -34,6 +34,7 @@ class MediSyncPermission(BasePermission):
         ('pharmacy_customers', 'GET'): {'pharmacist'},
         ('pharmacy_commerce', 'GET'): {'pharmacist'},
         ('pharmacy_checkout', 'POST'): {'pharmacist'},
+        ('pharmacy_import_stock', 'POST'): {'pharmacist'},
         ('batches_list_create', 'GET'): {'pharmacist'},
         ('batches_list_create', 'POST'): {'pharmacist'},
         ('batch_detail', 'GET'): {'pharmacist'},

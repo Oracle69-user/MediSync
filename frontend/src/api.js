@@ -95,7 +95,29 @@ export const api = {
   getPharmacyDashboard: () => request('/pharmacy/dashboard/'),
   getPharmacyCommerce: () => request('/pharmacy/commerce/'),
   checkoutPharmacy: (data) => request('/pharmacy/checkout/', 'POST', data),
-  importStock: async (file) => { const form = new FormData(); form.append('file', file); return parseResponse(await fetch(`${API_BASE}/pharmacy/import-stock/`, { method: 'POST', headers: { ...(sessionStorage.getItem(ACCESS_KEY) ? { Authorization: `Bearer ${sessionStorage.getItem(ACCESS_KEY)}` } : {}) }, body: form })); },
+  importStock: async (file) => {
+    const form = new FormData();
+    form.append('file', file);
+    const send = () => fetch(`${API_BASE}/pharmacy/import-stock/`, {
+      method: 'POST',
+      headers: sessionStorage.getItem(ACCESS_KEY) ? { Authorization: `Bearer ${sessionStorage.getItem(ACCESS_KEY)}` } : {},
+      body: form,
+    });
+    let response = await send();
+    if (response.status === 401 && sessionStorage.getItem(REFRESH_KEY)) {
+      const refreshResponse = await fetch(`${API_BASE}/auth/refresh/`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh: sessionStorage.getItem(REFRESH_KEY) }),
+      });
+      if (refreshResponse.ok) {
+        const tokens = await refreshResponse.json();
+        sessionStorage.setItem(ACCESS_KEY, tokens.access);
+        if (tokens.refresh) sessionStorage.setItem(REFRESH_KEY, tokens.refresh);
+        response = await send();
+      }
+    }
+    return parseResponse(response);
+  },
   getMedicines: (params = {}) => request(`/medicines/${query(params)}`),
   getPOSInventory: async () => {
     const payload = await request('/pharmacy/pos-inventory/');

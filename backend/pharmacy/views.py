@@ -57,7 +57,7 @@ def _get_fifo_batches(medicine_id, quantity_needed, today):
     batches = MedicineBatch.objects.select_for_update().filter(
         medicine_id=medicine_id,
         status='active',
-        expiry_date__gt=today,
+        expiry_date__gte=today,
         quantity_on_hand__gt=0,
     ).order_by('expiry_date', 'created_at')  # FEFO
 
@@ -221,7 +221,7 @@ def import_stock(request):
             elif not hasattr(expiry, 'isoformat'): expiry = datetime.strptime(str(expiry).strip(), '%Y-%m-%d').date()
             purchase, selling = Decimal(str(row['purchasePrice'])), Decimal(str(row['sellingPrice']))
             qty, minimum = int(row['quantity']), int(row['minStockLevel'])
-            if purchase < 0 or selling < 0 or qty <= 0 or minimum < 0: raise ValueError('Prices must be nonnegative; quantity positive; minimum nonnegative.')
+            if not purchase.is_finite() or not selling.is_finite() or purchase < 0 or selling < 0 or qty <= 0 or minimum < 0: raise ValueError('Prices must be finite and nonnegative; quantity positive; minimum nonnegative.')
             parsed.append((row_num,row,expiry,purchase,selling,qty,minimum))
         except Exception as exc: errors.append({'row':row_num,'error':str(exc)})
     if errors: return json_response({'imported':0,'errors':errors}, status=400)
@@ -248,7 +248,12 @@ def pharmacy_checkout(request):
     if request.method != 'POST': return HttpResponseNotAllowed(['POST'])
     data = parse_body(request)
     lines = data.get('items') or []
-    patient = Patient.objects.filter(id=data.get('customer_id')).first() if data.get('customer_id') else None
+    if not isinstance(lines, list) or any(not isinstance(line, dict) for line in lines):
+        return json_response({'error':'Cart items must be a list of medicine quantities.'},status=400)
+    try:
+        patient = Patient.objects.filter(id=data.get('customer_id')).first() if data.get('customer_id') else None
+    except (TypeError, ValueError):
+        return json_response({'error':'Select a valid customer account.'},status=400)
     method = data.get('payment_method')
     if method not in ['Cash','Card','Online','Credit/Due']: return json_response({'error':'Invalid payment method.'},status=400)
     if not lines: return json_response({'error':'Cart is empty.'},status=400)
@@ -256,7 +261,7 @@ def pharmacy_checkout(request):
     if not pharmacy: return json_response({'error':'No active pharmacy configured.'},status=400)
     try:
         discount=Decimal(str(data.get('discount',0))); tax_rate=Decimal(str(data.get('tax_rate',0)))
-        if discount < 0 or tax_rate < 0: raise ValueError()
+        if not discount.is_finite() or not tax_rate.is_finite() or discount < 0 or tax_rate < 0: raise ValueError()
     except Exception: return json_response({'error':'Discount and tax must be nonnegative numbers.'},status=400)
     with transaction.atomic():
         invoice=MedicineOrder.objects.create(patient=patient,customer_name=str(data.get('customer_name','')).strip()[:150],pharmacy=pharmacy,status='Pending',bill_number=f'MS-{timezone.now():%Y%m%d}-{secrets.token_hex(4).upper()}',payment_method=method,cashier=staff)
@@ -761,11 +766,16 @@ def pharmacy_fulfill_prescription(request, rx_id):
         insufficient = []
         fifo_plans = {}  # medicine_id -> [(batch, qty)] or None for flat deduction
 
+        needed_by_medicine = {}
         for item in items:
-            med = locked_medicines[item.medicine_id]
-            needed = item.quantity_prescribed - item.quantity_dispensed
+            needed_by_medicine[item.medicine_id] = needed_by_medicine.get(item.medicine_id, 0) + max(
+                item.quantity_prescribed - item.quantity_dispensed, 0
+            )
+
+        for medicine_id, needed in needed_by_medicine.items():
             if needed <= 0:
                 continue
+            med = locked_medicines[medicine_id]
 
             if med.is_expired:
                 insufficient.append(f"{med.name} (expired: {med.expiry_date})")
@@ -773,12 +783,12 @@ def pharmacy_fulfill_prescription(request, rx_id):
 
             # Try FIFO batch selection first
             has_batches = MedicineBatch.objects.filter(
-                medicine=med, status='active', expiry_date__gt=today, quantity_on_hand__gt=0
+                medicine=med, status='active', expiry_date__gte=today, quantity_on_hand__gt=0
             ).exists()
 
             if has_batches:
                 try:
-                    fifo_plans[item.medicine_id] = _get_fifo_batches(med.id, needed, today)
+                    fifo_plans[medicine_id] = _get_fifo_batches(med.id, needed, today)
                 except ValueError as exc:
                     insufficient.append(f"{med.name} ({exc})")
             else:
@@ -786,7 +796,7 @@ def pharmacy_fulfill_prescription(request, rx_id):
                 if med.stock < needed:
                     insufficient.append(f"{med.name} (required: {needed}, in stock: {med.stock})")
                 else:
-                    fifo_plans[item.medicine_id] = None  # signal: use flat stock
+                    fifo_plans[medicine_id] = None  # signal: use flat stock
 
         if insufficient:
             return json_response({
@@ -795,13 +805,12 @@ def pharmacy_fulfill_prescription(request, rx_id):
             }, status=400)
 
         # Execute dispense
-        for item in items:
-            med = locked_medicines[item.medicine_id]
-            needed = item.quantity_prescribed - item.quantity_dispensed
+        for medicine_id, needed in needed_by_medicine.items():
             if needed <= 0:
                 continue
 
-            plan = fifo_plans.get(item.medicine_id)
+            med = locked_medicines[medicine_id]
+            plan = fifo_plans.get(medicine_id)
 
             if plan is not None:
                 # FIFO batch deduction
@@ -812,12 +821,13 @@ def pharmacy_fulfill_prescription(request, rx_id):
                     batch.save(update_fields=['quantity_on_hand', 'status'])
 
                     # Also keep flat stock in sync
+                    med.stock -= qty_take
                     Medicine.objects.filter(pk=med.pk).update(stock=F('stock') - qty_take)
 
                     StockTransaction.objects.create(
                         medicine=med, transaction_type='DISPENSED',
                         quantity_changed=-qty_take,
-                        balance_after=med.stock - qty_take,  # approximate; refreshed below
+                        balance_after=med.stock,
                         reference=f"Prescription {prescription.prescription_number}",
                         user=pharmacist,
                         notes=f"FIFO batch {batch.batch_number} → patient {prescription.patient.name}"
@@ -834,8 +844,13 @@ def pharmacy_fulfill_prescription(request, rx_id):
                     notes=f"Dispensed to patient {prescription.patient.name}"
                 )
 
-            item.quantity_dispensed += needed
-            item.save(update_fields=['quantity_dispensed'])
+            remaining = needed
+            for item in items.filter(medicine_id=medicine_id):
+                item_needed = min(item.quantity_prescribed - item.quantity_dispensed, remaining)
+                if item_needed > 0:
+                    item.quantity_dispensed += item_needed
+                    item.save(update_fields=['quantity_dispensed'])
+                    remaining -= item_needed
 
             # Post-dispense stock alert
             med.refresh_from_db()
