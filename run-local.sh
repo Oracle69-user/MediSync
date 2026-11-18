@@ -32,7 +32,7 @@ start_core_backend() {
     cd "$ROOT_DIR/backend"
     if [ -f .env ]; then set -a; . ./.env; set +a; fi
     python3 manage.py migrate --noinput
-    exec env CORS_ALLOWED_ORIGINS="${CORS_ALLOWED_ORIGINS:-http://localhost:3002,http://127.0.0.1:3002,http://localhost:3003,http://127.0.0.1:3003}" \
+    exec env CORS_ALLOWED_ORIGINS="${CORS_ALLOWED_ORIGINS:+$CORS_ALLOWED_ORIGINS,}http://localhost:3002,http://127.0.0.1:3002,http://localhost:3003,http://127.0.0.1:3003" \
       MEDISYNC_OLLAMA_URL="${MEDISYNC_OLLAMA_URL:-http://127.0.0.1:11434}" \
       MEDISYNC_RAG_LLM_MODEL="${MEDISYNC_RAG_LLM_MODEL:-qwen3.5:9b}" \
       MEDISYNC_RAG_EMBEDDING_MODEL="${MEDISYNC_RAG_EMBEDDING_MODEL:-nomic-embed-text:latest}" \
@@ -52,7 +52,7 @@ start_hospital_backend() {
     if ! python3 manage.py shell -c "from django.contrib.auth.models import User; raise SystemExit(0 if User.objects.exists() else 1)"; then
       python3 manage.py seed_demo
     fi
-    exec env CORS_ALLOWED_ORIGINS="${CORS_ALLOWED_ORIGINS:-http://localhost:3002,http://127.0.0.1:3002,http://localhost:3003,http://127.0.0.1:3003}" \
+    exec env CORS_ALLOWED_ORIGINS="${CORS_ALLOWED_ORIGINS:+$CORS_ALLOWED_ORIGINS,}http://localhost:3002,http://127.0.0.1:3002,http://localhost:3003,http://127.0.0.1:3003" \
       python3 manage.py runserver 127.0.0.1:8001
   ) &
   backend_pid=$!

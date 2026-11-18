@@ -493,6 +493,62 @@ tbody tr:hover { background: #fcfdfc; }
 @media(max-width:800px){.pharm-checkout{height:calc(100vh - 20px);border-radius:12px}.pos-backdrop{padding:10px}.pos-body{grid-template-columns:minmax(0,1fr) 325px}.pos-catalog{padding:16px}.pos-order{padding:15px}.pos-products{grid-template-columns:1fr}}
 @media(max-width:600px){.pos-header{height:65px;padding:0 13px}.pos-heading-icon{width:33px;height:33px}.pos-live{display:none}.pos-body{display:flex;flex-direction:column;overflow:auto}.pos-catalog{min-height:260px;max-height:44%;padding:14px}.pos-products{grid-template-columns:repeat(2,minmax(0,1fr))}.pos-product{padding:8px;gap:7px}.pos-product-icon{width:29px;height:29px}.pos-product-info small{display:none}.pos-product-buy b{font-size:8px}.pos-product-buy button{height:22px;padding:0 5px;font-size:8px}.pos-order{overflow:visible;border-left:0;border-top:1px solid #e5eeea;padding:14px}.pos-cart{max-height:115px}.pos-payment button{font-size:7px}}
 @media print{body *{visibility:hidden}.pharm-receipt,.pharm-receipt *{visibility:visible}.pharm-receipt{position:absolute;inset:0;box-shadow:none}}
+
+/* Keep appointment context concise so the encounter form remains in view. */
+.appointment-modal.modal-xl { width: min(100%, 980px); max-height: min(92dvh, 940px); overflow-x: hidden; }
+.appointment-modal, .appointment-modal * { min-width: 0; }
+.appointment-history-context { margin: 0 0 16px; padding: 16px 18px; border: 1px solid #e7eee9; border-radius: 11px; background: #fbfdfb; color: #53675d; font-size: 12px; line-height: 1.55; }
+.appointment-history-context > h3 { margin: 0 0 10px; color: #294238; font-size: 15px; }
+.history-status { margin: 0; color: #718179; }
+.history-disclaimer { margin: 8px 0; color: #697a71; font-size: 11px; }
+.clinical-history-brief { padding: 12px 14px; border-left: 3px solid #55a27e; border-radius: 0 8px 8px 0; background: #f0f8f3; }
+.clinical-history-brief > strong { color: #2e5743; font-size: 12px; }
+.clinical-history-brief > p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; margin: 5px 0 0; color: #43594d; }
+.clinical-history-brief small { color: #71867a; }
+.history-details { margin-top: 10px; }
+.history-details summary { color: #3a6953; font-size: 11px; font-weight: 700; cursor: pointer; }
+.history-details > div, .history-details > p { margin-top: 8px; }
+.history-details p { margin: 5px 0; }
+.supporting-history { padding-top: 10px; border-top: 1px solid #e7eee9; }
+.appointment-history-columns { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 14px; margin-top: 10px; }
+.appointment-history-columns > div { padding: 11px 12px; border-radius: 8px; background: #f3f7f4; }
+.appointment-history-columns strong { color: #425a4d; font-size: 11px; }
+.appointment-history-columns p { overflow-wrap: anywhere; color: #718178; font-size: 11px; }
+.vitals-grid { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 10px; margin-top: 6px; }
+.vitals-grid label { min-width: 0; margin: 0; }
+.vitals-grid input { min-width: 0; }
+.pharm-receipt { width: min(100%, 440px); max-height: calc(100dvh - 40px); overflow: auto; padding: 26px; border-radius: 14px; background: #fff; color: #293e35; box-shadow: 0 24px 70px #19372938; }
+.receipt-kicker { color: #74877c; font-size: 9px; font-weight: 700; letter-spacing: .12em; }
+.receipt-print h2 { margin: 8px 0; font-size: 23px; }
+.receipt-number { margin: 0; color: #16815f; font-weight: 700; }
+.receipt-meta, .receipt-payment { color: #77857d; font-size: 11px; line-height: 1.6; }
+.receipt-print hr { margin: 15px 0; border: 0; border-top: 1px dashed #d8e2dc; }
+.receipt-line, .receipt-totals p, .receipt-totals h3 { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+.receipt-line { padding: 6px 0; font-size: 12px; }
+.receipt-line span { overflow-wrap: anywhere; }
+.receipt-line small { color: #7b8a81; }
+.receipt-line b, .receipt-totals b { white-space: nowrap; }
+.receipt-totals p { margin: 7px 0; color: #718078; font-size: 11px; }
+.receipt-totals h3 { margin: 13px 0 0; padding-top: 12px; border-top: 1px solid #e5ece7; font-size: 15px; }
+.receipt-totals h3 strong { color: #087f65; white-space: nowrap; }
+.pharm-receipt footer { display: flex; justify-content: flex-end; gap: 9px; margin-top: 20px; padding-top: 14px; border-top: 1px solid #edf1ee; }
+@media (max-width: 600px) {
+  .modal-backdrop { padding: 10px; }
+  .appointment-modal.modal-xl { max-height: calc(100dvh - 20px); padding: 16px; }
+  .appointment-history-context { padding: 12px; }
+  .appointment-history-columns { grid-template-columns: 1fr; gap: 8px; }
+  .vitals-grid { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .pharm-receipt { max-height: calc(100dvh - 20px); padding: 20px; }
+}
+@media print {
+  @page { margin: 12mm; }
+  html, body, #root { min-height: 0 !important; height: auto !important; background: #fff !important; }
+  body * { visibility: hidden !important; }
+  .receipt-backdrop { position: static !important; inset: auto !important; display: block !important; padding: 0 !important; background: #fff !important; }
+  .pharm-receipt, .pharm-receipt * { visibility: visible !important; }
+  .pharm-receipt { position: absolute !important; inset: 0 auto auto 0 !important; width: 100% !important; max-height: none !important; overflow: visible !important; padding: 0 !important; border: 0 !important; border-radius: 0 !important; box-shadow: none !important; }
+  .pharm-receipt footer { display: none !important; }
+}
 /* POS alignment pass: keep both columns on one grid and prevent control drift. */
 .pharm-checkout,.pharm-checkout *{box-sizing:border-box}
 .pharm-checkout{width:min(1180px,calc(100vw - 40px));height:min(820px,calc(100dvh - 40px));margin:auto}

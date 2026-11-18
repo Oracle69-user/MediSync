@@ -21,6 +21,10 @@ test('staff login opens a role-scoped workspace and loads connected patient data
   fireEvent.change(screen.getByLabelText('Password'),{target:{value:'HospitalDemo!2026'}});
   fireEvent.click(screen.getByRole('button',{name:/sign in securely/i}));
   expect(await screen.findByRole('heading',{name:'Doctor workspace overview'})).toBeInTheDocument();
+  expect(global.fetch).toHaveBeenCalledWith(
+    'http://127.0.0.1:8001/api/auth/login/',
+    expect.objectContaining({method:'POST'}),
+  );
   const navigation=within(screen.getByRole('navigation'));
   expect(navigation.getByRole('button',{name:/Appointments/})).toBeInTheDocument();
   expect(screen.queryByRole('button',{name:'Staff'})).not.toBeInTheDocument();

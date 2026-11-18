@@ -113,22 +113,23 @@ export function NewConsultationModal({ patient, medicines = [], appointment = nu
 
         {appointment && <section className="appointment-history-context" aria-label="Patient clinical history">
           <h3>Previous details &amp; reports · AI clinical highlights</h3>
-          {summaryLoading && <p role="status">Retrieving patient history and preparing a cited summary…</p>}
+          {summaryLoading && <p className="history-status" role="status">Preparing clinician summary…</p>}
           {summaryError && <p role="alert" style={{ color: '#b34a42' }}>{summaryError}</p>}
           {clinicalSummary && !clinicalSummary.source_references?.length ? (
             <div className="empty-state" role="status">
               No clinical history or reports are saved for this patient yet. Add verified records before relying on AI highlights.
             </div>
           ) : clinicalSummary && <>
-            {clinicalSummary.is_synthetic && <p role="note"><strong>SYNTHETIC / FICTIONAL TEST PATIENT.</strong> All medical information below is demonstration data.</p>}
-            {clinicalSummary.requires_doctor_review && <p><strong>For clinician review.</strong> This summary supports review and does not diagnose or prescribe.</p>}
+            {clinicalSummary.is_synthetic && <p className="history-disclaimer" role="note"><strong>Demo patient.</strong> Synthetic data for demonstration.</p>}
+            {clinicalSummary.requires_doctor_review && <p className="history-disclaimer"><strong>Clinician review required.</strong> Summary supports review; it does not diagnose or prescribe.</p>}
             {clinicalSummary.brief_summary?.text && <div className="clinical-history-brief" aria-label="AI history summary">
-              <strong>AI history summary</strong>
+              <strong>AI clinical summary</strong>
               <p>{clinicalSummary.brief_summary.text} {clinicalSummary.brief_summary.source_references?.map((ref) => {
                 const source = clinicalSummary.source_references?.find((row) => row.id === ref);
                 return source ? <small key={ref}> · {source.record_date || 'Date not recorded'} · {source.source_name}</small> : null;
               })}</p>
             </div>}
+            <details className="history-details"><summary>View supporting clinical details</summary>
             {clinicalSummary.missing_information?.map((item, i) => <p key={`missing-${i}`}>{typeof item === 'string' ? item : item.text}</p>)}
             {['relevant_medical_history', 'historical_changes', 'important_clinical_highlights', 'important_lab_findings', 'items_for_doctor_review'].map((field) => clinicalSummary[field]?.length > 0 && <div key={field}>
               <strong>{field.replaceAll('_', ' ')}</strong>
@@ -140,12 +141,14 @@ export function NewConsultationModal({ patient, medicines = [], appointment = nu
             <div><strong>Current conditions</strong>{clinicalSummary.active_conditions?.length ? clinicalSummary.active_conditions.map((row, i) => <p key={i}>{row.text}</p>) : <p>No active conditions recorded.</p>}</div>
             <div><strong>Active prescriptions</strong>{clinicalSummary.active_medications?.length ? clinicalSummary.active_medications.map((row, i) => <p key={i}>{row.text}</p>) : <p>No active prescriptions recorded.</p>}</div>
             <div><strong>Allergies</strong>{clinicalSummary.allergies?.length ? clinicalSummary.allergies.map((row, i) => <p key={i}>{row.text}</p>) : <p>No allergy information recorded.</p>}</div>
+            </details>
           </>}
-          <h3>Supporting history</h3>
+          <details className="history-details supporting-history"><summary>Supporting history</summary>
           <div className="appointment-history-columns">
             <div><strong>Previous consultations</strong>{patientHistory?.consultations?.length ? patientHistory.consultations.slice(0, 3).map((item) => <p key={item.id}>{item.formatted_date} · {item.diagnosis}</p>) : <p>No previous consultations.</p>}</div>
             <div><strong>Previous prescriptions</strong>{patientHistory?.prescriptions?.length ? patientHistory.prescriptions.slice(0, 3).map((item) => <p key={item.id}>{item.prescription_number} · {item.items?.map((line) => line.medicine_name).join(', ')}</p>) : <p>No previous prescriptions.</p>}</div>
           </div>
+          </details>
         </section>}
 
         {error && <div style={{ background: '#fdeded', color: '#c0392b', padding: '8px 12px', borderRadius: 6, fontSize: 11, marginBottom: 14 }}>{error}</div>}
@@ -188,7 +191,7 @@ export function NewConsultationModal({ patient, medicines = [], appointment = nu
           <span style={{ fontSize: 9, fontWeight: 700, color: '#68776e', textTransform: 'uppercase', letterSpacing: 0.5 }}>
             Patient Vital Signs
           </span>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 10, marginTop: 6 }}>
+          <div className="vitals-grid">
             <label style={{ margin: 0 }}>
               <span style={{ fontSize: 9 }}>Blood Pressure</span>
               <input

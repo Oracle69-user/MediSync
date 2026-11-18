@@ -119,7 +119,7 @@ export const api = {
   getPrescriptions: (params = {}) => request(`/doctor/prescriptions/${query(params)}`),
   getPharmacyDashboard: () => request('/pharmacy/dashboard/'),
   getPharmacyCommerce: () => request('/pharmacy/commerce/'),
-  checkoutPharmacy: (data) => request('/pharmacy/sales/', 'POST', data),
+  checkoutPharmacy: (data) => request('/pharmacy/checkout/', 'POST', data),
   importStock: async (file) => {
     const form = new FormData();
     form.append('file', file);

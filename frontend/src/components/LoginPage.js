@@ -58,6 +58,11 @@ export function LoginPage({ onLogin, onRegister }) {
         </div>}
 
         {error && <div role="alert" className="login-error">{error}</div>}
+        {!registerMode && workspace === 'core' && /invalid username or password/i.test(error) && (
+          <button type="button" className="text-button login-workspace-hint" onClick={() => { setWorkspace('hospital'); setError(''); }}>
+            Trying the Hospital Management admin? Switch to its sign-in here.
+          </button>
+        )}
 
         <form className="login-form" onSubmit={registerMode ? executeRegister : executeLogin}>
           {registerMode && <label>Full name<input value={patientName} onChange={(e) => setPatientName(e.target.value)} required autoComplete="name" /></label>}

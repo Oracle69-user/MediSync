@@ -6,28 +6,28 @@ From the repository root, `./run-local.sh` starts this app alongside the MediSyn
 
 ## Start locally
 
-Requirements: Python 3.11+, Node.js 20+, and npm.
+Requirements: Python 3.11+, Node.js 20+, and npm. The two systems have separate ports so running HMS does not replace MediSync: MediSync uses ports **3002/8000**, and HMS uses **3003/8001**.
 
-1. Copy `backend/.env.example` to `backend/.env` and set a unique `DJANGO_SECRET_KEY` before deployment. Local development uses Django's development defaults.
-2. From `hospitalmanagement/backend`, install Python packages and initialize the database:
+To start both systems and the local Ollama tunnel, run `./run-local.sh` from the repository root.
 
-   ```powershell
-   python -m venv .venv
-   .\.venv\Scripts\Activate.ps1
-   pip install -r requirements.txt
-   python manage.py migrate
-   python manage.py seed_demo
-   python manage.py runserver 127.0.0.1:8000
-   ```
+To run only HMS, use two terminals. In the first:
 
-3. In another terminal, from `hospitalmanagement/frontend`:
+```sh
+cd hospitalmanagement/backend
+python3 manage.py migrate
+python3 manage.py seed_demo
+python3 manage.py runserver 127.0.0.1:8001
+```
 
-   ```powershell
-   npm ci
-   npm start
-   ```
+In the second:
 
-Set `REACT_APP_API_URL` to override the default API URL (`http://127.0.0.1:8000/api`). Django uses `TIME_ZONE=Asia/Kathmandu` by default. Uploaded lab documents are stored under `backend/media` during development.
+```sh
+cd hospitalmanagement/frontend
+npm ci  # once, when dependencies are not installed
+npm start
+```
+
+Open `http://localhost:3003`. The HMS frontend defaults to its own API at `http://127.0.0.1:8001/api`; its `npm start` also uses port 3003. MediSync's `npm start` defaults to port 3002. Set `REACT_APP_API_URL` or `PORT` only when intentionally overriding those local defaults. Django uses `TIME_ZONE=Asia/Kathmandu` by default. Uploaded lab documents are stored under `backend/media` during development.
 
 ## Development-only accounts
 

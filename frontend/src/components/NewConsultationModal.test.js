@@ -28,5 +28,5 @@ test('shows the cited AI history sentence in an appointment workspace', async ()
 
   expect(await screen.findByText('Past records note elevated blood pressure and HbA1c 6.6%.')).toBeInTheDocument();
   expect(screen.getByText(/2026-11-05 · Synthetic follow-up labs/)).toBeInTheDocument();
-  expect(screen.getByText(/SYNTHETIC \/ FICTIONAL TEST PATIENT/)).toBeInTheDocument();
+  expect(screen.getByRole('note')).toHaveTextContent('Demo patient. Synthetic data for demonstration.');
 });
