@@ -110,11 +110,11 @@ export const api = {
   getPrescriptions: (params = {}) => request(`/doctor/prescriptions/${query(params)}`),
   getPharmacyDashboard: () => request('/pharmacy/dashboard/'),
   getPharmacyCommerce: () => request('/pharmacy/commerce/'),
-  checkoutPharmacy: (data) => request('/pharmacy/checkout/', 'POST', data),
+  checkoutPharmacy: (data) => request('/pharmacy/sales/', 'POST', data),
   importStock: async (file) => {
     const form = new FormData();
     form.append('file', file);
-    const send = () => fetch(`${API_BASE}/pharmacy/import-stock/`, {
+    const send = () => fetch(`${API_BASE}/pharmacy/import/`, {
       method: 'POST',
       headers: sessionStorage.getItem(ACCESS_KEY) ? { Authorization: `Bearer ${sessionStorage.getItem(ACCESS_KEY)}` } : {},
       body: form,

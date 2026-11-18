@@ -30,7 +30,7 @@ export function PharmacyPortal({
   const [subTab, setSubTab] = useState('inventory');
   const view=activeView;
   React.useEffect(() => {
-    const tabs = { Inventory: 'inventory', 'POS / Sales': 'prescriptions', 'Purchase / Vendors': 'inventory', 'Customers / Due': 'customers', Reports: 'movements', 'Cash Management': 'cash', 'Users & Settings': 'settings', Dashboard: 'inventory' };
+    const tabs = { Inventory: 'inventory', 'POS / Sales': 'prescriptions', 'Purchase / Vendors': 'inventory', 'Excel import': 'inventory', 'Customers / Due': 'customers', Reports: 'movements', 'Cash Management': 'cash', 'Users & Settings': 'settings', Dashboard: 'inventory' };
     setSubTab(tabs[activeView] || 'inventory');
   }, [activeView]);
   const [categoryFilter, setCategoryFilter] = useState('All');
@@ -38,6 +38,7 @@ export function PharmacyPortal({
   const [rxStatusFilter, setRxStatusFilter] = useState('All');
   const [alertSeverityFilter, setAlertSeverityFilter] = useState('All');
   const [fulfillingId, setFulfillingId] = useState(null);
+  const [deliveryError, setDeliveryError] = useState('');
   const [resolvingId, setResolvingId] = useState(null);
   const [scanning, setScanning] = useState(false);
 
@@ -72,13 +73,15 @@ export function PharmacyPortal({
   /* ── Handlers ───────────────────────────────────────────────────── */
   const handleDispense = async (rx) => {
     setFulfillingId(rx.id);
+    setDeliveryError('');
     try {
       await onFulfillPrescription(rx.id);
       notify(`✅ Prescription ${rx.prescription_number} dispensed successfully`);
     } catch (err) {
+      setDeliveryError(err.message || 'Dispensing failed');
       notify(err.message || 'Dispensing failed');
     } finally {
-      setDeliveringItemId(null);
+      setFulfillingId(null);
     }
   };
 
@@ -217,7 +220,7 @@ export function PharmacyPortal({
       </div>
 
       {subTab === 'suppliers' && <section className="panel data-panel"><div className="panel-heading"><div><span className="section-kicker">PURCHASING</span><h3>Suppliers & vendors <span className="count-badge">{suppliers.length}</span></h3></div><button className="soft-button" onClick={() => onOpenAddMedicine()}>Receive stock</button></div><div className="table-scroll"><table><thead><tr><th>Vendor</th><th>Contact</th><th>Medicines supplied</th><th>Stock value</th></tr></thead><tbody>{suppliers.map(s=><tr key={s.id}><td><strong>{s.name}</strong></td><td>{s.phone || s.email || '—'}</td><td>{medicines.filter(m=>m.supplier===s.name).length}</td><td>Rs. {medicines.filter(m=>m.supplier===s.name).reduce((a,m)=>a+Number(m.stock)*Number(m.unit_price||0),0).toLocaleString('en-IN')}</td></tr>)}</tbody></table>{!suppliers.length&&<EmptyState message="No vendors recorded yet."/>}</div></section>}
-      {view === 'Purchase / Vendors' && <StockImport onImport={onImportStock} onManualAdd={onOpenAddMedicine}/>}
+      {['Purchase / Vendors', 'Excel import'].includes(view) && <StockImport title={view === 'Excel import' ? 'Import medicines and stock' : 'Receive a purchase'} onImport={onImportStock} onManualAdd={onOpenAddMedicine}/>}
       {view === 'POS / Sales' && <section className="panel data-panel"><div className="panel-heading"><div><span className="section-kicker">POINT OF SALE</span><h3>Sales orders & billing</h3></div><button className="pharm-primary" onClick={onOpenPOS}>New sale</button></div><div className="table-scroll"><table><thead><tr><th>Bill</th><th>Customer</th><th>Payment</th><th>Total</th><th>Status</th><th>Time</th></tr></thead><tbody>{orders.map(o=><tr key={o.id}><td>{o.invoice}</td><td>{o.customer}</td><td>{o.payment_method || '—'}</td><td>Rs. {Number(o.amount).toFixed(2)}</td><td>{o.status}</td><td>{new Date(o.created_at).toLocaleString()}</td></tr>)}</tbody></table>{!orders.length&&<EmptyState message="No POS orders recorded yet."/>}</div></section>}
       {subTab === 'customers' && <section className="panel data-panel"><div className="panel-heading"><div><span className="section-kicker">CUSTOMER SERVICE</span><h3>Customers & due management</h3></div></div><div className="empty-state">Customer accounts and due balances are not available through the current pharmacy service.</div></section>}
       {subTab === 'cash' && <section className="panel data-panel"><div className="panel-heading"><div><span className="section-kicker">SHIFT OPERATIONS</span><h3>Cash management</h3></div></div><div className="empty-state">Cash drawer and bill settlement data are not available through the current pharmacy service.</div></section>}

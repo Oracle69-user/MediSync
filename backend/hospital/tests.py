@@ -16,7 +16,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from .models import (
     UserProfile, Patient, Appointment, Consultation, Medicine,
     StockTransaction, Prescription, PrescriptionItem, PatientConsent,
-    HospitalOrganization, MedicalReport, MedicineBatch,
+    HospitalOrganization, MedicalReport, MedicineBatch, PatientCondition, LabResult, Pharmacy,
 )
 
 
@@ -38,6 +38,7 @@ class HospitalSystemTests(TestCase):
         self.pharma_user = User.objects.create_user('pharma.test', password='pharmacy-password-1')
         self.pharma = UserProfile.objects.create(user=self.pharma_user, role='pharmacist', title='Sam Chen')
         self.pharma_token = str(RefreshToken.for_user(self.pharma_user).access_token)
+        self.pharmacy = Pharmacy.objects.create(name='Test Pharmacy', license_number='TEST-PHARMACY')
         self.med_amox = Medicine.objects.create(
             name='Amoxicillin', category='Antibiotics', detail='500mg · Capsules', stock=100,
             min_threshold=30, unit_price=Decimal('12.50'), expiry_date=today + timedelta(days=200), batch_number='B-01'
@@ -194,6 +195,10 @@ class HospitalSystemTests(TestCase):
         self.hospital.doctors.add(other)
         self.patient.consents.create(granted_to=other, purpose='Follow-up consultation')
         other_token = str(RefreshToken.for_user(other_user).access_token)
+        self.client.post(
+            f'/api/doctor/patients/{self.patient.patient_id}/sessions/',
+            {}, content_type='application/json', **self.auth(other_token),
+        )
         next_history = self.client.get(
             f'/api/doctor/patients/{self.patient.patient_id}/history/', **self.auth(other_token)
         )
@@ -216,6 +221,11 @@ class HospitalSystemTests(TestCase):
             content_type='application/json', **self.auth(self.rec_token),
         )
         self.assertEqual(assignment.status_code, 200)
+        session = self.client.post(
+            f'/api/doctor/patients/{patient.patient_id}/sessions/',
+            {}, content_type='application/json', **self.auth(self.doc_token),
+        )
+        self.assertIn(session.status_code, (200, 201))
         history = self.client.get(
             f'/api/doctor/patients/{patient.patient_id}/history/', **self.auth(self.doc_token)
         )
@@ -250,6 +260,37 @@ class HospitalSystemTests(TestCase):
             other_token = str(RefreshToken.for_user(other_user).access_token)
             denied = self.client.get(f'/api/doctor/reports/{report.id}/document/', **self.auth(other_token))
             self.assertEqual(denied.status_code, 403)
+
+    @patch('clinical.views.embed_texts', return_value=[[1.0, 0.0]])
+    @patch(
+        'clinical.rag._post_json',
+        return_value={'message': {'content': '{}'}},
+    )
+    def test_prior_report_is_retrieved_into_doctor_summary(self, _ollama, _embed):
+        content = b'Past Medical History:\nAsthma diagnosed in 2021 with intermittent wheezing reported.'
+        with TemporaryDirectory() as private_dir, patch.dict('os.environ', {'MEDISYNC_PRIVATE_DOCUMENTS_DIR': private_dir}):
+            uploaded = SimpleUploadedFile('history.txt', content, content_type='text/plain')
+            ingested = self.client.post('/api/records/ingest/', {
+                'patient_id': self.patient.patient_id,
+                'record_date': '2021-05-10',
+                'document_type': 'Past medical history',
+                'file': uploaded,
+            }, **self.auth(self.doc_token))
+            self.assertEqual(ingested.status_code, 201, ingested.content)
+
+            summarized = self.client.post(
+                '/api/records/summary/', {'patient_id': self.patient.patient_id},
+                content_type='application/json', **self.auth(self.doc_token),
+            )
+            self.assertEqual(summarized.status_code, 200, summarized.content)
+            payload = summarized.json()
+            finding = payload['summary']['relevant_medical_history'][0]
+            self.assertIn('asthma', finding['text'].lower())
+            self.assertIn('record excerpt', finding['text'].lower())
+            source = next(row for row in payload['sources'] if row['id'] == finding['source_references'][0])
+            self.assertEqual(source['document_type'], 'Past medical history')
+            self.assertIn('Asthma diagnosed in 2021', source['excerpt'])
+            self.assertTrue(payload['summary']['requires_doctor_review'])
 
     def test_consultation_history_and_encryption_at_rest(self):
         session = self.client.post(f'/api/doctor/patients/{self.patient.patient_id}/sessions/', {}, content_type='application/json', **self.auth(self.doc_token))
@@ -311,7 +352,6 @@ class HospitalSystemTests(TestCase):
         self.assertEqual(self.med_amox.stock, 115)
         self.assertTrue(StockTransaction.objects.filter(medicine=self.med_amox).exists())
 
-<<<<<<< HEAD
     def test_prescription_fulfillment_combines_duplicate_medicine_lines_and_tracks_batch_balances(self):
         today = timezone.localdate()
         first_batch = MedicineBatch.objects.create(
@@ -342,7 +382,6 @@ class HospitalSystemTests(TestCase):
         self.assertEqual((first_batch.quantity_on_hand, second_batch.quantity_on_hand), (0, 0))
         self.assertEqual(self.med_amox.stock, 87)
         self.assertEqual(list(StockTransaction.objects.filter(reference='Prescription RX-DUPLICATE-MED').values_list('balance_after', flat=True)), [95, 87])
-=======
     def test_pharmacy_pos_sale_and_spreadsheet_import_are_persisted(self):
         sold = self.client.post('/api/pharmacy/sales/', {
             'payment_method': 'Cash',
@@ -405,8 +444,6 @@ class HospitalSystemTests(TestCase):
         self.med_amox.refresh_from_db()
         self.assertEqual(self.med_amox.stock, 95)
         self.assertEqual(response.json()['item']['quantity_dispensed'], 5)
->>>>>>> f36d15a28ca70833ffafd78f42143225d5ce1e64
-
     def test_demo_accounts_authenticate_and_open_role_scoped_dashboards(self):
         call_command('seed_demo_accounts', verbosity=0)
         doctor_login = self.client.post('/api/auth/login/', {

@@ -13,15 +13,33 @@ from django.db.models import Q
 from django.http import HttpResponseNotAllowed
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
-from hospital.models import (UserProfile, Patient, DoctorAssignment, Appointment, Consultation, Medicine, Prescription, PrescriptionItem, PatientConsent, MedicalReport, HospitalOrganization, PatientRecordChunk, PatientCondition, PatientAllergy, LabResult)
+from hospital.models import (UserProfile, Patient, DoctorAssignment, Appointment, Consultation, Medicine, Prescription, PrescriptionItem, PatientConsent, MedicalReport, HospitalOrganization, PatientRecordChunk, PatientCondition, PatientAllergy, LabResult, PatientCareSession)
 from hospital.fields import _cipher
 from hospital.serializers import PatientRegistrationSerializer, AppointmentInputSerializer, AppointmentUpdateInputSerializer, ConsultationInputSerializer, PrescriptionInputSerializer
-from hospital.api.common import json_response, get_request_user, parse_body, patient_accessible_by_doctor, record_audit, patient_payload, receptionist_hospital, assignment_payload, appointment_payload
+from hospital.api.common import json_response, get_request_user, parse_body, patient_accessible_by_doctor, patient_has_active_doctor_session, record_audit, patient_payload, receptionist_hospital, assignment_payload, appointment_payload
 from .rag import parse_document, section_chunks, embed_texts, hybrid_rank, generate_grounded_answer, generate_clinical_summary
 
 
 def _rag_patient(patient_key):
     return Patient.objects.filter(Q(patient_id=str(patient_key)) | Q(id=patient_key if str(patient_key).isdigit() else 0)).first()
+
+
+def patient_by_identifier(patient_key):
+    return _rag_patient(patient_key)
+
+
+def doctor_patient_directory_payload(patient):
+    return patient_payload(patient, None)
+
+
+def resolve_prescription_medicine(request, patient, item):
+    medicine_id = str(item.get('medicine_id') or '').strip()
+    if medicine_id.isdigit():
+        return Medicine.objects.filter(pk=int(medicine_id)).first()
+    medicine_name = str(item.get('medicine_name') or medicine_id).strip()
+    if not medicine_name:
+        return None
+    return Medicine.objects.filter(name__iexact=medicine_name).order_by('pk').first()
 
 
 def _rag_authorized(request, patient):
@@ -297,10 +315,21 @@ def patient_record_summary(request):
         for idx, chunk in enumerate(sources, 1):
             source_id=f'S{idx}'
             add_reference(source_id, chunk.record_date.isoformat(), chunk.document_type, chunk.source_name or f'Record chunk {chunk.id}', chunk.content)
-        records['retrieved_excerpts']=[{'source_reference':f'S{idx}','record_date':chunk.record_date.isoformat(),'document_type':chunk.document_type,'text':chunk.content} for idx,chunk in enumerate(sources,1)]
         summary=generate_clinical_summary(patient.patient_id, records, references)
     except RuntimeError as exc:
         return json_response({'error':str(exc)},status=503)
+
+    # Keep retrieved past reports visible if the model returns valid JSON but
+    # omits historical findings. This is a cited extractive fallback, not a
+    # model-generated clinical claim.
+    if not summary['relevant_medical_history']:
+        summary['relevant_medical_history'] = [
+            {
+                'text': f"{chunk.document_type} record excerpt: {chunk.content[:600]}",
+                'source_references': [f'S{idx}'],
+            }
+            for idx, chunk in enumerate(sources, 1)
+        ]
 
     # These fields are sourced directly from authorized database records so a
     # generation error cannot invent the current conditions, medications, or labs.

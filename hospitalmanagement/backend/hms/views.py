@@ -20,7 +20,13 @@ def audit(request, action_name, obj=None):
     patient=obj if isinstance(obj,Patient) else getattr(obj,'patient',None)
     AuditLog.objects.create(actor=profile,action=action_name,resource_type=obj.__class__.__name__ if obj else 'Dashboard',resource_id=str(getattr(obj,'pk','')),patient=patient,ip_address=request.META.get('REMOTE_ADDR'))
 
-class AuditedViewSet(viewsets.ModelViewSet):
+class StableOrderingMixin:
+    """Give paginated lists a deterministic order unless the view defines one."""
+    def filter_queryset(self, queryset):
+        queryset = super().filter_queryset(queryset)
+        return queryset if queryset.ordered else queryset.order_by('pk')
+
+class AuditedViewSet(StableOrderingMixin, viewsets.ModelViewSet):
     permission_classes=[RolePermission]
     def perform_create(self,serializer):
         obj=serializer.save()
@@ -164,7 +170,10 @@ class ConsultationViewSet(AuditedViewSet):
             audit(request,'COMPLETE_CONSULTATION',consultation)
         return Response(self.get_serializer(consultation).data,status=201)
 
-class PrescriptionViewSet(viewsets.ReadOnlyModelViewSet):
+class StableReadOnlyModelViewSet(StableOrderingMixin, viewsets.ReadOnlyModelViewSet):
+    pass
+
+class PrescriptionViewSet(StableReadOnlyModelViewSet):
     queryset=Prescription.objects.select_related('patient','doctor').prefetch_related('items__medicine').all(); serializer_class=PrescriptionSerializer
     def get_queryset(self):
         qs=self.queryset; p=self.request.user.hms_profile
@@ -229,7 +238,7 @@ class BatchViewSet(AuditedViewSet):
         batch=self.get_object()
         if batch.quantity_available>0: return Response({'detail':'Remove or quarantine remaining units before deleting a batch.'},status=409)
         return super().destroy(request,*args,**kwargs)
-class InventoryTransactionViewSet(viewsets.ReadOnlyModelViewSet): queryset=InventoryTransaction.objects.select_related('medicine','batch','performed_by').all(); serializer_class=serializer_for(InventoryTransaction); permission_classes=[RolePermission]
+class InventoryTransactionViewSet(StableReadOnlyModelViewSet): queryset=InventoryTransaction.objects.select_related('medicine','batch','performed_by').all(); serializer_class=serializer_for(InventoryTransaction); permission_classes=[RolePermission]
 class LabTestViewSet(AuditedViewSet): queryset=LabTest.objects.all(); serializer_class=serializer_for(LabTest)
 class LabRequestViewSet(AuditedViewSet):
     queryset=LabRequest.objects.select_related('patient','doctor','test').all(); serializer_class=LabRequestSerializer
@@ -278,7 +287,7 @@ class LabRequestViewSet(AuditedViewSet):
         Notification.objects.create(recipient=obj.doctor.user,title='Lab result verified',message=f'{obj.test.name} is ready for {obj.patient.full_name}.',link='/lab-requests')
         return Response(self.get_serializer(obj).data)
 
-class LabResultViewSet(viewsets.ReadOnlyModelViewSet):
+class LabResultViewSet(StableReadOnlyModelViewSet):
     queryset=LabResult.objects.select_related('request','entered_by','verified_by').all(); serializer_class=LabResultSerializer; permission_classes=[RolePermission]
     def get_queryset(self):
         qs=self.queryset;p=self.request.user.hms_profile
@@ -329,7 +338,7 @@ class VitalViewSet(AuditedViewSet):
     queryset=Vital.objects.select_related('patient','recorded_by','admission').all(); serializer_class=serializer_for(Vital)
     def perform_create(self,serializer): serializer.save(recorded_by=self.request.user.hms_profile)
 class CareTaskViewSet(AuditedViewSet): queryset=CareTask.objects.select_related('patient','assigned_to').all(); serializer_class=serializer_for(CareTask)
-class DischargeViewSet(viewsets.ReadOnlyModelViewSet):
+class DischargeViewSet(StableReadOnlyModelViewSet):
     queryset=Discharge.objects.select_related('admission','admission__patient','admission__attending_doctor').all(); serializer_class=serializer_for(Discharge); permission_classes=[RolePermission]
     def get_queryset(self):
         qs=self.queryset;p=self.request.user.hms_profile
@@ -364,7 +373,7 @@ class InvoiceViewSet(AuditedViewSet):
             audit(request,'CREATE_INVOICE',invoice)
         return Response(self.get_serializer(invoice).data,status=201)
 
-class PaymentViewSet(viewsets.ReadOnlyModelViewSet):
+class PaymentViewSet(StableReadOnlyModelViewSet):
     queryset=Payment.objects.select_related('invoice','invoice__patient','received_by').all(); serializer_class=PaymentSerializer; permission_classes=[RolePermission]
     def get_queryset(self):
         qs=self.queryset
@@ -384,7 +393,7 @@ class PaymentViewSet(viewsets.ReadOnlyModelViewSet):
         return Response(PaymentSerializer(payment).data,status=201)
 
 class EmergencyViewSet(AuditedViewSet): queryset=EmergencyCase.objects.select_related('patient','assigned_doctor').all(); serializer_class=serializer_for(EmergencyCase)
-class NotificationViewSet(viewsets.ReadOnlyModelViewSet):
+class NotificationViewSet(StableReadOnlyModelViewSet):
     queryset=Notification.objects.all(); serializer_class=serializer_for(Notification)
     def get_queryset(self): return self.queryset.filter(recipient=self.request.user)
     def perform_create(self,serializer): raise ValidationError('Notifications are generated by hospital workflows.')
@@ -419,4 +428,4 @@ class DoctorDirectoryView(APIView):
         rows=StaffProfile.objects.filter(role='doctor',is_active=True).select_related('department').order_by('display_name')
         return Response([{'id':p.id,'display_name':p.display_name,'department':p.department.name if p.department else '', 'specialization':p.specialization} for p in rows])
 
-class AuditLogViewSet(viewsets.ReadOnlyModelViewSet): queryset=AuditLog.objects.select_related('actor','patient').all().order_by('-created_at'); serializer_class=serializer_for(AuditLog); permission_classes=[RolePermission]
+class AuditLogViewSet(StableReadOnlyModelViewSet): queryset=AuditLog.objects.select_related('actor','patient').all().order_by('-created_at'); serializer_class=serializer_for(AuditLog); permission_classes=[RolePermission]

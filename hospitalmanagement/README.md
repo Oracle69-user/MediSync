@@ -1,6 +1,6 @@
-# CareFlow Hospital Management System
+# MediSync Hospital Management System
 
-CareFlow is an isolated Django + React hospital management project. It lives entirely under this folder and uses its own SQLite database (`backend/hospitalmanagement.sqlite3`). It does not import or connect to the original `cfc-finals/backend` or `cfc-finals/frontend` application.
+MediSync is an isolated Django + React hospital management project. It lives entirely under this folder and uses its own SQLite database (`backend/hospitalmanagement.sqlite3`). It does not import or connect to the original `cfc-finals/backend` or `cfc-finals/frontend` application.
 
 ## Start locally
 

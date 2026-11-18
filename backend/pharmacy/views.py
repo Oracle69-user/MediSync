@@ -1164,6 +1164,66 @@ def pharmacy_fulfill_prescription(request, rx_id):
     })
 
 
+@csrf_exempt
+def pharmacy_deliver_prescription_item(request, rx_id, item_id):
+    if request.method != 'POST':
+        return HttpResponseNotAllowed(['POST'])
+    pharmacist, err = _require_pharmacist(request)
+    if err:
+        return err
+    with transaction.atomic():
+        prescription = Prescription.objects.select_for_update().filter(pk=rx_id).first()
+        item = PrescriptionItem.objects.select_for_update().select_related('medicine').filter(
+            pk=item_id, prescription_id=rx_id
+        ).first()
+        if not prescription or not item:
+            return json_response({'error': 'Prescription item not found.'}, status=404)
+        if prescription.status not in ('Pending', 'Partially Dispensed'):
+            return json_response({'error': 'This prescription is already complete.'}, status=400)
+        quantity = item.quantity_prescribed - item.quantity_dispensed
+        if quantity <= 0:
+            return json_response({'error': 'This prescription item is already delivered.'}, status=400)
+        medicine = Medicine.objects.select_for_update().get(pk=item.medicine_id)
+        today = timezone.localdate()
+        if medicine.is_expired:
+            return json_response({'error': f'{medicine.name} is expired.'}, status=400)
+        has_batches = MedicineBatch.objects.filter(
+            medicine=medicine, status='active', expiry_date__gte=today, quantity_on_hand__gt=0
+        ).exists()
+        try:
+            plan = _get_fifo_batches(medicine.id, quantity, today) if has_batches else None
+        except ValueError as exc:
+            return json_response({'error': str(exc)}, status=400)
+        if not has_batches and medicine.stock < quantity:
+            return json_response({'error': f'Insufficient stock for {medicine.name}.'}, status=400)
+        if plan:
+            for batch, amount in plan:
+                batch.quantity_on_hand -= amount
+                if batch.quantity_on_hand == 0:
+                    batch.status = 'depleted'
+                batch.save(update_fields=['quantity_on_hand', 'status'])
+        medicine.stock -= quantity
+        medicine.save(update_fields=['stock', 'updated_at'])
+        item.quantity_dispensed += quantity
+        item.save(update_fields=['quantity_dispensed'])
+        StockTransaction.objects.create(
+            medicine=medicine, transaction_type='DISPENSED', quantity_changed=-quantity,
+            balance_after=medicine.stock, reference=f'Prescription {prescription.prescription_number}',
+            user=pharmacist, notes=f'Delivered {item.medicine.name} to {prescription.patient.name}'
+        )
+        remaining = prescription.items.filter(quantity_dispensed__lt=F('quantity_prescribed')).exists()
+        prescription.status = 'Partially Dispensed' if remaining else 'Dispensed'
+        if not remaining:
+            prescription.dispensed_at = timezone.now()
+            prescription.dispensed_by = pharmacist
+            prescription.save(update_fields=['status', 'dispensed_at', 'dispensed_by'])
+        else:
+            prescription.save(update_fields=['status'])
+        _trigger_stock_alerts(medicine)
+        record_audit(request, 'DELIVER_PRESCRIPTION_ITEM', 'PrescriptionItem', item.id, prescription.patient)
+    return json_response({'prescription': prescription.to_dict(), 'item': item.to_dict()})
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Stock Transactions Log
 # ─────────────────────────────────────────────────────────────────────────────
