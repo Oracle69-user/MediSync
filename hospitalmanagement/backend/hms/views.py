@@ -360,11 +360,16 @@ class InvoiceViewSet(AuditedViewSet):
             invoice=Invoice.objects.create(patient=patient,created_by=request.user.hms_profile)
             subtotal=Decimal('0')
             for row in items:
-                try: qty=int(row.get('quantity',1)); price=Decimal(str(row.get('unit_price',0)))
+                if not isinstance(row, dict): raise ValidationError('Each invoice item must be an object.')
+                description=str(row.get('description','')).strip()
+                category=str(row.get('category','Other')).strip() or 'Other'
+                if not description or len(description)>220 or len(category)>80:
+                    raise ValidationError('Each invoice item needs a description of 1–220 characters and a category of at most 80 characters.')
+                try: qty=int(row.get('quantity',1)); price=Decimal(str(row.get('unit_price',0))).quantize(Decimal('0.01'))
                 except (ValueError,TypeError,ArithmeticError): raise ValidationError('Invoice quantities and prices must be valid numbers.')
                 if qty<1 or not price.is_finite() or price<0: raise ValidationError('Invoice quantities must be positive and prices finite and nonnegative.')
                 amount=qty*price; subtotal+=amount
-                InvoiceItem.objects.create(invoice=invoice,description=row['description'],category=row.get('category','Other'),quantity=qty,unit_price=price,amount=amount)
+                InvoiceItem.objects.create(invoice=invoice,description=description,category=category,quantity=qty,unit_price=price,amount=amount)
             try: discount=Decimal(str(data.get('discount',0))); tax=Decimal(str(data.get('tax',0)))
             except (ValueError,TypeError,ArithmeticError): raise ValidationError('Discount and tax must be valid numbers.')
             if not discount.is_finite() or not tax.is_finite() or discount<0 or discount>subtotal or tax<0: raise ValidationError('Discount and tax are outside the allowed range.')

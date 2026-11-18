@@ -88,3 +88,16 @@ class ConnectedHospitalWorkflowTests(TestCase):
             stored=cursor.fetchone()[0]
         self.assertTrue(stored.startswith('hms:enc:v1:'))
         self.assertNotIn('Sensitive allergy',stored)
+
+    def test_invoice_rejects_malformed_line_items_without_server_error(self):
+        self.as_role('billing')
+        missing_description = self.client.post('/api/invoices/', {
+            'patient': self.patient.id,
+            'items': [{'quantity': 1, 'unit_price': '10.00'}],
+        }, format='json')
+        malformed_item = self.client.post('/api/invoices/', {
+            'patient': self.patient.id,
+            'items': [None],
+        }, format='json')
+        self.assertEqual(missing_description.status_code, 400, missing_description.data)
+        self.assertEqual(malformed_item.status_code, 400, malformed_item.data)

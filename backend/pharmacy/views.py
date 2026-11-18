@@ -360,7 +360,7 @@ def pharmacy_sales(request):
         customer_name = str(data.get('customer_name') or '').strip()[:150]
         discount = Decimal(str(data.get('discount') or '0')).quantize(Decimal('0.01'))
         with transaction.atomic():
-            resolved = []
+            medicines_by_id = {}
             quantities_by_id = {}
             for row in rows:
                 quantity = int(row.get('quantity', 0))
@@ -369,11 +369,45 @@ def pharmacy_sales(request):
                 medicine = Medicine.objects.select_for_update().filter(id=row.get('medicine_id')).first()
                 if medicine is None:
                     return json_response({'error': 'A selected medicine no longer exists.'}, status=400)
-                resolved.append((medicine, quantity))
+                medicines_by_id.setdefault(medicine.id, medicine)
                 quantities_by_id[medicine.id] = quantities_by_id.get(medicine.id, 0) + quantity
+            resolved = [
+                (medicine, quantities_by_id[medicine_id])
+                for medicine_id, medicine in medicines_by_id.items()
+            ]
+            tracked_medicine_ids = set(MedicineBatch.objects.filter(
+                medicine_id__in=quantities_by_id,
+            ).values_list('medicine_id', flat=True).distinct())
             for medicine, quantity in resolved:
-                if medicine.is_expired or medicine.stock < quantities_by_id[medicine.id]:
+                if (medicine.is_expired and medicine.id not in tracked_medicine_ids) or medicine.stock < quantities_by_id[medicine.id]:
                     return json_response({'error': f'Insufficient or expired stock for {medicine.name}.'}, status=400)
+            # Batch-managed inventory must be consumed through the same FEFO ledger as
+            # prescription dispensing. Legacy medicines without batches keep using the
+            # aggregate stock counter until they are converted to batch tracking.
+            batch_plans = {}
+            today = timezone.localdate()
+            for medicine_id, quantity in quantities_by_id.items():
+                if medicine_id not in tracked_medicine_ids:
+                    continue
+                batches = list(MedicineBatch.objects.select_for_update().filter(
+                    medicine_id=medicine_id,
+                    status='active',
+                    expiry_date__gte=today,
+                    quantity_on_hand__gt=0,
+                ).order_by('expiry_date', 'created_at'))
+                if sum(batch.quantity_on_hand for batch in batches) < quantity:
+                    medicine = next(item for item, _ in resolved if item.id == medicine_id)
+                    return json_response({'error': f'Insufficient unexpired batch stock for {medicine.name}.'}, status=400)
+                remaining = quantity
+                plan = []
+                for batch in batches:
+                    take = min(batch.quantity_on_hand, remaining)
+                    if take:
+                        plan.append((batch, take))
+                        remaining -= take
+                    if not remaining:
+                        break
+                batch_plans[medicine_id] = plan
             subtotal = sum((medicine.unit_price * quantity for medicine, quantity in resolved), Decimal('0.00')).quantize(Decimal('0.01'))
             if discount < 0 or discount > subtotal:
                 return json_response({'error': 'Discount must be between zero and the sale subtotal.'}, status=400)
@@ -383,6 +417,11 @@ def pharmacy_sales(request):
                                                 customer_name=customer_name, subtotal=subtotal, discount=discount,
                                                 total=subtotal - discount, cashier=user)
             for medicine, quantity in resolved:
+                for batch, take in batch_plans.pop(medicine.id, []):
+                    batch.quantity_on_hand -= take
+                    if batch.quantity_on_hand == 0:
+                        batch.status = 'depleted'
+                    batch.save(update_fields=['quantity_on_hand', 'status'])
                 medicine.stock -= quantity
                 medicine.save(update_fields=['stock', 'updated_at'])
                 MedicineOrderItem.objects.create(order=sale, medicine=medicine, quantity=quantity, unit_price=medicine.unit_price)

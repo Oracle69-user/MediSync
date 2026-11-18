@@ -482,6 +482,35 @@ class HospitalSystemTests(TestCase):
         self.assertEqual(xlsx_import.status_code, 200, xlsx_import.content)
         self.assertTrue(Medicine.objects.filter(name='XLSX Medicine', stock=8).exists())
 
+    def test_pos_sale_consumes_unexpired_batches_in_fefo_order(self):
+        today = timezone.localdate()
+        earlier = MedicineBatch.objects.create(
+            medicine=self.med_amox, batch_number='POS-EARLY', expiry_date=today + timedelta(days=20),
+            quantity_received=3, quantity_on_hand=3, unit_cost=Decimal('5.00'), selling_price=Decimal('12.50'),
+        )
+        later = MedicineBatch.objects.create(
+            medicine=self.med_amox, batch_number='POS-LATE', expiry_date=today + timedelta(days=60),
+            quantity_received=5, quantity_on_hand=5, unit_cost=Decimal('5.50'), selling_price=Decimal('12.50'),
+        )
+        expired = MedicineBatch.objects.create(
+            medicine=self.med_amox, batch_number='POS-EXPIRED', expiry_date=today - timedelta(days=1),
+            quantity_received=4, quantity_on_hand=4, unit_cost=Decimal('4.00'), selling_price=Decimal('12.50'),
+        )
+        sold = self.client.post('/api/pharmacy/sales/', {
+            'payment_method': 'Cash',
+            'items': [
+                {'medicine_id': self.med_amox.id, 'quantity': 2},
+                {'medicine_id': self.med_amox.id, 'quantity': 2},
+            ],
+        }, content_type='application/json', **self.auth(self.pharma_token))
+        self.assertEqual(sold.status_code, 201, sold.content)
+        earlier.refresh_from_db()
+        later.refresh_from_db()
+        expired.refresh_from_db()
+        self.assertEqual((earlier.quantity_on_hand, later.quantity_on_hand, expired.quantity_on_hand), (0, 4, 4))
+        self.med_amox.refresh_from_db()
+        self.assertEqual(self.med_amox.stock, 96)
+
     def test_frontend_checkout_and_import_stock_routes_persist_backend_changes(self):
         checkout = self.client.post('/api/pharmacy/checkout/', {
             'payment_method': 'Cash', 'customer_name': 'Frontend Customer',
