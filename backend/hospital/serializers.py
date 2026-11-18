@@ -72,7 +72,7 @@ class AppointmentUpdateInputSerializer(serializers.Serializer):
     reason = serializers.CharField(max_length=50, required=False)
     notes = serializers.CharField(required=False, allow_blank=True)
     priority = serializers.ChoiceField(choices=['Normal', 'Urgent'], required=False)
-    status = serializers.ChoiceField(choices=['Scheduled', 'Confirmed', 'In Progress', 'Completed', 'Cancelled', 'No Show'], required=False)
+    status = serializers.ChoiceField(choices=['Requested', 'Scheduled', 'Confirmed', 'In Progress', 'Completed', 'Cancelled', 'No Show'], required=False)
 
     def validate_date(self, value):
         from django.utils import timezone

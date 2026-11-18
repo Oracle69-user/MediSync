@@ -113,6 +113,9 @@ class HospitalSystemTests(TestCase):
         appt_id = appointment.json()['id']
         doctor_list = self.client.get('/api/appointments/', **self.auth(self.doc_token))
         self.assertTrue(any(item['id'] == appt_id for item in doctor_list.json()))
+        accepted = self.client.patch(f'/api/appointments/{appt_id}/status/', {'status': 'Confirmed'}, content_type='application/json', **self.auth(self.doc_token))
+        self.assertEqual(accepted.status_code, 200)
+        self.assertEqual(accepted.json()['status'], 'Confirmed')
         started = self.client.patch(f'/api/appointments/{appt_id}/status/', {'status': 'In Progress'}, content_type='application/json', **self.auth(self.doc_token))
         self.assertEqual(started.status_code, 200)
         history = self.client.get(f'/api/doctor/patients/{patient_id}/history/', **self.auth(self.doc_token))
@@ -222,6 +225,11 @@ class HospitalSystemTests(TestCase):
             content_type='application/json', **self.auth(self.rec_token),
         )
         self.assertEqual(assignment.status_code, 200)
+        accepted = self.client.patch(
+            f"/api/appointments/{assignment.json()['appointment']['id']}/status/", {'status': 'Confirmed'},
+            content_type='application/json', **self.auth(self.doc_token),
+        )
+        self.assertEqual(accepted.status_code, 200)
         session = self.client.post(
             f'/api/doctor/patients/{patient.patient_id}/sessions/', {},
             content_type='application/json', **self.auth(self.doc_token),

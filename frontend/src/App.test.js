@@ -40,7 +40,7 @@ function mockApi(user = doctor) {
     else if (path === '/medicines/') result = medicines;
     else if (path === '/doctor/dashboard/') result = { total_assigned_patients: 1, today_appointments_count: 0, upcoming_appointments: [], recent_consultations: [] };
     else if (path === '/doctor/consultations/' && options.method === 'POST') { result = { id: 99, ...data }; status = 201; }
-    else if (path === '/doctor/prescriptions/' && options.method === 'POST') { result = { id: 88, prescription_number: 'RX-TEST', status: 'Pending', doctor_id: 11, doctor_name: 'Dr. Test', items: data.items.map((item) => ({ id: 1, medicine_id: item.medicine_id, medicine_name: item.medicine_name || medicines.find((medicine) => medicine.id === item.medicine_id)?.name, dosage: item.dosage, frequency: item.frequency, duration: item.duration, quantity_prescribed: item.quantity })) }; sessionPrescriptions.unshift(result); status = 201; }
+    else if (path === '/doctor/prescriptions/' && options.method === 'POST') { result = { id: 88, prescription_number: 'RX-TEST', status: 'Pending', doctor_id: 11, doctor_name: 'Dr. Test', items: data.items.map((item) => ({ id: 1, medicine_id: item.medicine_id, medicine_name: item.medicine_name || medicines.find((medicine) => medicine.id === item.medicine_id)?.name, dosage: item.dosage, frequency: item.frequency, duration: item.duration, lifecycle_status: 'Active', quantity_prescribed: item.quantity })) }; sessionPrescriptions.unshift(result); status = 201; }
     else if (path === '/reception/overview/') result = { total_patients: 1, checked_in: 0, waiting: 0, completed: 0, scheduled_today: 0 };
     else if (path === '/pharmacy/pos-inventory/') result = medicines
     else if (path === '/pharmacy/customers/') result = []
@@ -234,6 +234,8 @@ test('doctor starts an appointment and completes the consultation with a prescri
   render(<App />);
   await screen.findByRole('heading', { name: 'Overview' });
   await userEvent.click(screen.getByRole('button', { name: 'Incoming Appointments' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Accept appointment' }));
+  await waitFor(() => expect(server.appointments[0].status).toBe('Confirmed'));
   await userEvent.click(screen.getByRole('button', { name: 'Start Appointment' }));
   await waitFor(() => expect(server.appointments[0].status).toBe('In Progress'));
   await userEvent.clear(screen.getByLabelText('Primary Diagnosis *'));

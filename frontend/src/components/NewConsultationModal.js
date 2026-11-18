@@ -21,9 +21,10 @@ export function NewConsultationModal({ patient, medicines = [], appointment = nu
   const [clinicalSummary, setClinicalSummary] = useState(null);
   const [summaryLoading, setSummaryLoading] = useState(false);
   const [summaryError, setSummaryError] = useState('');
+  const appointmentId = appointment?.id;
 
   useEffect(() => {
-    if (!patient?.id || !appointment) return;
+    if (!patient?.id || !appointmentId) return;
     let mounted = true;
     setSummaryLoading(true);
     setSummaryError('');
@@ -32,7 +33,7 @@ export function NewConsultationModal({ patient, medicines = [], appointment = nu
       .catch((err) => { if (mounted) setSummaryError(err.message || 'Could not load the AI history summary.'); })
       .finally(() => { if (mounted) setSummaryLoading(false); });
     return () => { mounted = false; };
-  }, [patient?.id, appointment?.id]);
+  }, [patient?.id, appointmentId]);
 
   if (!patient) return null;
 
@@ -114,7 +115,11 @@ export function NewConsultationModal({ patient, medicines = [], appointment = nu
           <h3>Previous details &amp; reports · AI clinical highlights</h3>
           {summaryLoading && <p role="status">Retrieving patient history and preparing a cited summary…</p>}
           {summaryError && <p role="alert" style={{ color: '#b34a42' }}>{summaryError}</p>}
-          {clinicalSummary && <>
+          {clinicalSummary && !clinicalSummary.source_references?.length ? (
+            <div className="empty-state" role="status">
+              No clinical history or reports are saved for this patient yet. Add verified records before relying on AI highlights.
+            </div>
+          ) : clinicalSummary && <>
             {clinicalSummary.is_synthetic && <p role="note"><strong>SYNTHETIC / FICTIONAL TEST PATIENT.</strong> All medical information below is demonstration data.</p>}
             {clinicalSummary.requires_doctor_review && <p><strong>For clinician review.</strong> This summary supports review and does not diagnose or prescribe.</p>}
             {clinicalSummary.missing_information?.map((item, i) => <p key={`missing-${i}`}>{typeof item === 'string' ? item : item.text}</p>)}

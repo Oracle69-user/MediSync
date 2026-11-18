@@ -11,6 +11,7 @@ export function DoctorPortal({
   onOpenNewConsultation,
   onOpenNewAppointment,
   onStartAppointment,
+  onAcceptAppointment,
   onUpdateAppointmentStatus,
   notify,
 }) {
@@ -119,7 +120,8 @@ export function DoctorPortal({
                     </div>
                     <Status>{item.status}</Status>
                     <span className="appointment-code">{item.appointment_id}</span>
-                    {['Scheduled', 'Confirmed', 'In Progress'].includes(item.status) && <button className="soft-button" style={{ height: 28, fontSize: 9, padding: '0 8px' }} onClick={() => onStartAppointment(item)}>{item.status === 'In Progress' ? 'Continue appointment' : 'Start Appointment'}</button>}
+                    {['Requested', 'Scheduled'].includes(item.status) && <button className="soft-button" style={{ height: 28, fontSize: 9, padding: '0 8px' }} onClick={() => onAcceptAppointment(item)}>Accept appointment</button>}
+                    {['Confirmed', 'In Progress'].includes(item.status) && <button className="soft-button" style={{ height: 28, fontSize: 9, padding: '0 8px' }} onClick={() => onStartAppointment(item)}>{item.status === 'In Progress' ? 'Continue appointment' : 'Start Appointment'}</button>}
                   </div>
                 ))
               ) : (

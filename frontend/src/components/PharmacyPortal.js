@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { Icon, Status, EmptyState } from './common';
 import { StockImport } from './StockImport';
 

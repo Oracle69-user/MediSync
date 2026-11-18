@@ -21,6 +21,9 @@ export function PatientConsultationDirectory({ patients = [], medicines = [], qu
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [medicationMenuOpen, setMedicationMenuOpen] = useState(false);
+  const [clinicalSummary, setClinicalSummary] = useState(null);
+  const [summaryLoading, setSummaryLoading] = useState(false);
+  const [summaryError, setSummaryError] = useState('');
 
   const directoryPatients = useMemo(() => patients.filter((patient) =>
     `${patient.name} ${patient.id}`.toLowerCase().includes(query.toLowerCase())
@@ -30,9 +33,41 @@ export function PatientConsultationDirectory({ patients = [], medicines = [], qu
     || directoryPatients[0]
     || null;
   const selectedState = selected ? (sessionStates[selected.id] || { status: 'Pending' }) : null;
+  const selectedPatientId = selected?.id;
   const sessionIsActive = Boolean(activeSession && selected && activeSession.patient_id === selected.id);
   const clinicalPatient = records?.patient;
-  const activePrescriptions = (records?.prescriptions || []).filter((prescription) => prescription.status !== 'Cancelled');
+  const today = new Date().toISOString().slice(0, 10);
+  const activePrescriptions = (records?.prescriptions || [])
+    .filter((prescription) => prescription.status !== 'Cancelled')
+    .map((prescription) => ({
+      ...prescription,
+      items: (prescription.items || []).filter((item) =>
+        item.lifecycle_status === 'Active'
+        && (!item.start_date || item.start_date <= today)
+        && (!item.end_date || item.end_date >= today)
+      ),
+    }))
+    .filter((prescription) => prescription.items.length > 0);
+  const summaryParagraphs = [
+    ...(clinicalSummary?.relevant_medical_history || []).slice(0, 1),
+  ].filter((item) => item && typeof item.text === 'string' && item.text.trim());
+
+  useEffect(() => {
+    if (!sessionIsActive || !selectedPatientId) {
+      setClinicalSummary(null);
+      setSummaryError('');
+      setSummaryLoading(false);
+      return undefined;
+    }
+    let cancelled = false;
+    setSummaryLoading(true);
+    setSummaryError('');
+    api.getPatientSummary(selectedPatientId)
+      .then((summary) => { if (!cancelled) setClinicalSummary(summary); })
+      .catch((err) => { if (!cancelled) setSummaryError(err.message || 'Could not summarize the saved consultation notes.'); })
+      .finally(() => { if (!cancelled) setSummaryLoading(false); });
+    return () => { cancelled = true; };
+  }, [sessionIsActive, selectedPatientId, activeSession?.id]);
 
   useEffect(() => {
     let cancelled = false;
@@ -185,10 +220,22 @@ export function PatientConsultationDirectory({ patients = [], medicines = [], qu
               <div className="patient-details-card history-medication-card">
                 <div className="record-section-heading"><div><span className="consultation-kicker">CARE SUMMARY</span><h4>Previous details and active medications</h4></div></div>
                 <div className="history-medication-grid">
-                  <div className="clinical-summary-column"><h5><span>↺</span> Previous consultations</h5><ul>{records.consultations?.length ? records.consultations.map((item) => <li key={item.id}>{item.formatted_date} · {item.diagnosis}</li>) : <li>No previous consultations.</li>}</ul></div>
+                  <div className="clinical-summary-column consultation-summary-column">
+                    <h5><span>↺</span> Previous consultations</h5>
+                    {clinicalPatient.is_synthetic && <p className="synthetic-history-note">Synthetic demonstration history · summarized from saved notes, vitals, conditions, and lab results.</p>}
+                    {summaryLoading && <p className="ai-summary-status" role="status">Ollama is summarizing the saved history…</p>}
+                    {summaryError && <p className="ai-summary-error" role="status">AI summary unavailable; showing the saved visit notes below.</p>}
+                    {summaryParagraphs.length ? <div className="ai-history-paragraphs">{summaryParagraphs.map((item, index) => {
+                      const citedSources = (item.source_references || [])
+                        .map((reference) => clinicalSummary?.source_references?.find((source) => source.id === reference))
+                        .filter(Boolean);
+                      return <p key={`${item.text}-${index}`}>{item.text}{citedSources.length > 0 && <small>{citedSources.map((source) => `${source.record_date || 'Date not recorded'} · ${source.source_name}`).join('  |  ')}</small>}</p>;
+                    })}</div> : !summaryLoading && records.consultations?.length ? <p className="summary-fallback">{records.consultations[0].diagnosis}: {records.consultations[0].notes?.replace(/^\[SYNTHETIC DEMO\]\s*/, '') || records.consultations[0].symptoms || records.consultations[0].treatment}</p> : !records.consultations?.length && !summaryLoading ? <p className="no-active-medications">No previous consultations.</p> : null}
+                    {records.consultations?.length > 0 && <details className="saved-history-details"><summary>View {records.consultations.length} saved visit notes</summary><div className="saved-visit-notes">{records.consultations.map((item) => <article key={item.id}><strong>{item.formatted_date} · {item.diagnosis}</strong><p>{item.notes?.replace(/^\[SYNTHETIC DEMO\]\s*/, '') || item.symptoms || item.treatment}</p></article>)}</div></details>}
+                  </div>
                   <div className="clinical-summary-column prescription-column">
                     <div className="prescription-column-heading"><h5><span>＋</span> Active medications</h5><div className="medication-add-wrap"><button type="button" className="prescription-add-button" aria-haspopup="menu" aria-expanded={medicationMenuOpen} onClick={() => setMedicationMenuOpen((open) => !open)}>＋ Add medication</button>{medicationMenuOpen && <div className="medication-add-menu" role="menu"><button type="button" role="menuitem" onClick={() => { openNewPrescription(); setMedicationMenuOpen(false); }}>New prescription</button></div>}</div></div>
-                    {activePrescriptions.length ? activePrescriptions.map((prescription) => <article className="saved-prescription" key={prescription.id}><div className="saved-prescription-head"><div><strong>{prescription.prescription_number}</strong><small>{prescription.status} · {prescription.doctor_name}</small></div>{prescription.status === 'Pending' && prescription.doctor_id === activeSession.doctor_id && <button type="button" onClick={() => openPrescriptionForEdit(prescription)}>Edit</button>}</div><ul className="active-medication-list">{prescription.items.map((item) => <li key={item.id}><div><strong>{item.medicine_name}</strong><small>{item.dosage} · {item.frequency} · {item.duration}</small></div></li>)}</ul></article>) : <p className="no-active-medications">No active prescriptions recorded.</p>}
+                    {activePrescriptions.length ? activePrescriptions.map((prescription) => <article className="saved-prescription" key={prescription.id}><div className="saved-prescription-head"><div><strong>{prescription.prescription_number}</strong><small>{prescription.status} · {prescription.doctor_name}</small></div>{prescription.status === 'Pending' && prescription.doctor_id === activeSession.doctor_id && <button type="button" onClick={() => openPrescriptionForEdit(prescription)}>Edit</button>}</div><ul className="active-medication-list">{prescription.items.map((item) => <li key={item.id}><div><strong>{item.medicine_name}</strong><small>{item.dosage} · {item.frequency} · {item.duration}</small></div></li>)}</ul></article>) : <p className="no-active-medications">No active medications recorded.</p>}
                     {draft && <form className="medication-editor" onSubmit={savePrescription}>
                       <div className="draft-prescription-title"><strong>{draft.id ? 'Edit prescription' : 'New prescription'}</strong><button type="button" onClick={() => setDraft(null)}>Discard</button></div>
                       {draft.items.map((item, index) => <fieldset className="prescription-item-editor" key={index}><legend>Medicine {index + 1}</legend><label>Medicine name<input aria-label="Medicine name" list="patient-medicine-catalog" value={item.medicine_name} onChange={(event) => updateDraftItem(index, 'medicine_name', event.target.value)} placeholder="Type a medicine name" required /></label><div className="medication-editor-row"><label>Dose<input value={item.dosage} onChange={(event) => updateDraftItem(index, 'dosage', event.target.value)} required /></label><label>Frequency<input value={item.frequency} onChange={(event) => updateDraftItem(index, 'frequency', event.target.value)} placeholder="e.g. Twice daily" required /></label></div><div className="medication-editor-row"><label>Duration<input value={item.duration} onChange={(event) => updateDraftItem(index, 'duration', event.target.value)} required /></label><label>Quantity<input type="number" min="1" value={item.quantity} onChange={(event) => updateDraftItem(index, 'quantity', event.target.value)} required /></label></div><label>Instructions<input value={item.instructions} onChange={(event) => updateDraftItem(index, 'instructions', event.target.value)} placeholder="Optional directions" /></label>{draft.items.length > 1 && <button type="button" className="remove-draft-item" onClick={() => setDraft((current) => ({ ...current, items: current.items.filter((_, itemIndex) => itemIndex !== index) }))}>Remove this medicine</button>}</fieldset>)}

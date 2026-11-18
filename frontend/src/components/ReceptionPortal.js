@@ -18,7 +18,7 @@ export function ReceptionPortal({
   const [subTab, setSubTab] = useState('queue'); // queue | directory | assignments
 
   const filteredPatients = patients.filter((p) =>
-    `${p.name} ${p.id} ${p.condition} ${p.phone} ${p.assigned_doctor?.title || ''}`.toLowerCase().includes(query.toLowerCase())
+    `${p.name} ${p.id} ${p.condition} ${p.phone} ${p.assigned_doctor?.title || ''} ${p.pending_doctor || ''}`.toLowerCase().includes(query.toLowerCase())
   );
 
   const filteredAppointments = appointments.filter((a) =>
@@ -155,6 +155,7 @@ export function ReceptionPortal({
                   </div>
                   <Status>{item.status}</Status>
                   <div style={{ display: 'flex', gap: 4, marginLeft: 8 }}>
+                    {item.status === 'Requested' && <button className="cancel-button" onClick={() => onCancelAppointment(item)}>Cancel request</button>}
                     {['Scheduled', 'Confirmed'].includes(item.status) && <>
                       <button className="soft-button" onClick={() => onRescheduleAppointment(item)}>Reschedule</button>
                       <button className="cancel-button" onClick={() => onCancelAppointment(item)}>Cancel</button>
@@ -226,6 +227,8 @@ export function ReceptionPortal({
                             <span style={{ display: 'block', fontSize: 8, color: 'var(--ink-soft)' }}>{patient.assigned_doctor.specialization}</span>
                           </div>
                         </div>
+                      ) : patient.pending_doctor ? (
+                        <span style={{ color: '#b37c42', fontSize: 10, fontWeight: 600 }}>Awaiting {patient.pending_doctor}</span>
                       ) : (
                         <span style={{ color: '#b37c42', fontSize: 10, fontWeight: 600 }}>Unassigned</span>
                       )}
@@ -239,7 +242,7 @@ export function ReceptionPortal({
                           style={{ height: 26, fontSize: 9, padding: '0 8px' }}
                           onClick={() => onOpenAssignDoctor(patient)}
                         >
-                          <Icon name="userCheck" size={13} /> {patient.assigned_doctor ? 'Reassign' : 'Assign Dr.'}
+                          <Icon name="userCheck" size={13} /> {patient.assigned_doctor || patient.pending_doctor ? 'Change Doctor' : 'Assign Dr.'}
                         </button>
                       </div>
                     </td>
@@ -320,10 +323,10 @@ export function ReceptionPortal({
                       <td className="muted-cell">{p.id}</td>
                       <td>{p.condition}</td>
                       <td>
-                        <strong>{p.assigned_doctor?.title || 'None (Unassigned)'}</strong>
+                        <strong>{p.assigned_doctor?.title || (p.pending_doctor ? `Awaiting ${p.pending_doctor}` : 'None (Unassigned)')}</strong>
                       </td>
                       <td>
-                        <Status>{p.assigned_doctor ? 'Active' : 'Waiting'}</Status>
+                        <Status>{p.assigned_doctor ? 'Active' : p.pending_doctor ? 'Requested' : 'Waiting'}</Status>
                       </td>
                       <td>
                         <button
@@ -331,7 +334,7 @@ export function ReceptionPortal({
                           style={{ height: 26, fontSize: 9, padding: '0 8px' }}
                           onClick={() => onOpenAssignDoctor(p)}
                         >
-                          <Icon name="userCheck" size={13} /> {p.assigned_doctor ? 'Reassign Doctor' : 'Assign Doctor'}
+                          <Icon name="userCheck" size={13} /> {p.assigned_doctor || p.pending_doctor ? 'Change Doctor' : 'Assign Doctor'}
                         </button>
                       </td>
                     </tr>

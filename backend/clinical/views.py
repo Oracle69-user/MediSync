@@ -16,7 +16,7 @@ from django.views.decorators.csrf import csrf_exempt
 from hospital.models import (UserProfile, Patient, DoctorAssignment, Appointment, PatientCareSession, Consultation, Medicine, Prescription, PrescriptionItem, PatientConsent, MedicalReport, HospitalOrganization, PatientRecordChunk, PatientCondition, PatientAllergy, LabResult)
 from hospital.fields import _cipher
 from hospital.serializers import PatientRegistrationSerializer, AppointmentInputSerializer, AppointmentUpdateInputSerializer, ConsultationInputSerializer, PrescriptionInputSerializer
-from hospital.api.common import json_response, get_request_user, parse_body, patient_accessible_by_doctor, patient_has_active_doctor_session, record_audit, patient_payload, receptionist_hospital, assignment_payload, appointment_payload
+from hospital.api.common import json_response, get_request_user, parse_body, patient_accessible_by_doctor, patient_assigned_or_consented_for_doctor, patient_has_active_doctor_session, record_audit, patient_payload, receptionist_hospital, assignment_payload, appointment_payload
 from .rag import parse_document, section_chunks, embed_texts, hybrid_rank, generate_grounded_answer, generate_clinical_summary
 
 
@@ -377,7 +377,7 @@ def reception_overview(request):
     return json_response({
         'total_patients': patients.count(),
         'scheduled_today': appointments.filter(date=today).count(),
-        'upcoming_appointments': appointments.filter(date__gt=today, status__in=['Scheduled', 'Confirmed']).count(),
+        'upcoming_appointments': appointments.filter(date__gt=today, status__in=['Requested', 'Scheduled', 'Confirmed']).count(),
         'completed': appointments.filter(status='Completed').count(),
         'cancelled': appointments.filter(status='Cancelled').count(),
         'checked_in': appointments.filter(date=today, status='In Progress').count(),
@@ -560,6 +560,7 @@ def patient_detail(request, patient_id):
 
 
 @csrf_exempt
+@transaction.atomic
 def patient_assign_doctor(request, patient_id):
     if request.method != 'POST':
         return HttpResponseNotAllowed(['POST'])
@@ -588,27 +589,41 @@ def patient_assign_doctor(request, patient_id):
     if not doctor:
         return json_response({'error': 'Selected doctor not found or is not registered as a doctor'}, status=404)
 
-    # Previous active assignments mark as Reassigned
-    patient.assignment_history.filter(status='Active').update(status='Reassigned')
+    if patient.care_sessions.filter(ended_at__isnull=True).exists() or patient.appointments.filter(status='In Progress').exists():
+        return json_response({'error': 'End the active patient session or appointment before changing the doctor assignment.'}, status=409)
 
-    # Update patient
-    patient.assigned_doctor = doctor
-    patient.assigned_at = timezone.now()
-    patient.save()
+    patient.appointments.exclude(doctor=doctor).filter(status__in=['Requested', 'Scheduled']).update(status='Cancelled')
+    patient.assignment_history.filter(status__in=['Active', 'Pending']).update(status='Reassigned')
+    patient.assigned_doctor = None
+    patient.assigned_at = None
+    patient.save(update_fields=['assigned_doctor', 'assigned_at', 'updated_at'])
 
-    # Record persistent assignment in database
-    assignment = DoctorAssignment.objects.create(
-        patient=patient,
-        doctor=doctor,
-        assigned_by=req_user if req_user else None,
-        status='Active',
-        notes=notes
-    )
+    assignment = patient.assignment_history.filter(doctor=doctor, status='Pending').order_by('-assigned_at').first()
+    appointment = patient.appointments.filter(doctor=doctor, status__in=['Requested', 'Scheduled']).order_by('-created_at').first()
+    if assignment is None:
+        assignment = DoctorAssignment.objects.create(
+            patient=patient, doctor=doctor, assigned_by=req_user,
+            status='Pending', notes=notes,
+        )
+    if appointment is None:
+        now = timezone.localtime()
+        appointment = Appointment.objects.create(
+            patient=patient, doctor=doctor, date=timezone.localdate(),
+            time=now.strftime('%I:%M %p'), visit_type='Consultation',
+            detail=f'New patient assignment request · {doctor.specialization}',
+            status='Requested', notes=notes,
+        )
+    elif appointment.status != 'Requested':
+        appointment.status = 'Requested'
+        appointment.detail = f'New patient assignment request · {doctor.specialization}'
+        appointment.notes = notes
+        appointment.save(update_fields=['status', 'detail', 'notes', 'updated_at'])
 
     return json_response({
-        'message': f"Successfully assigned {patient.name} to {doctor.title}",
+        'message': f"Sent {patient.name} to {doctor.title} for appointment acceptance.",
         'patient': patient_payload(patient, req_user),
-        'assignment': assignment_payload(assignment, req_user)
+        'assignment': assignment_payload(assignment, req_user),
+        'appointment': appointment_payload(appointment, req_user),
     })
 
 
@@ -623,7 +638,15 @@ def appointments_list_create(request):
         qs = Appointment.objects.all().select_related('patient', 'doctor')
         req_user = get_request_user(request)
         if req_user and req_user.role == 'doctor':
-            qs = qs.filter(doctor=req_user)
+            qs = qs.filter(doctor=req_user).filter(
+                Q(patient__assigned_doctor=req_user)
+                | (Q(patient__consents__granted_to=req_user, patient__consents__revoked_at__isnull=True)
+                   & (Q(patient__consents__expires_at__isnull=True)
+                      | Q(patient__consents__expires_at__gt=timezone.now())))
+                | Q(patient__assignment_history__doctor=req_user, patient__assignment_history__status='Pending')
+                | Q(patient__assigned_doctor__isnull=True, status__in=['Requested', 'Scheduled'])
+            ).distinct()
+            qs = qs.exclude(status__in=['Cancelled', 'No Show'])
         elif req_user and req_user.role == 'receptionist':
             hospital = receptionist_hospital(req_user)
             if not hospital:
@@ -702,6 +725,7 @@ def appointments_list_create(request):
 
 
 @csrf_exempt
+@transaction.atomic
 def appointment_update_status(request, appt_id):
     if request.method not in ['PATCH', 'PUT']:
         return HttpResponseNotAllowed(['PATCH', 'PUT'])
@@ -718,9 +742,41 @@ def appointment_update_status(request, appt_id):
     if req_user.role == 'doctor':
         if appointment.doctor_id != req_user.id:
             return json_response({'error': 'You cannot update another doctor’s appointment.'}, status=403)
-        if set(changes) != {'status'} or changes['status'] != 'In Progress':
-            return json_response({'error': 'Doctors may only start an eligible appointment. Complete it by saving the consultation workspace.'}, status=400)
-        if appointment.status not in ['Scheduled', 'Confirmed']:
+        if set(changes) != {'status'}:
+            return json_response({'error': 'Doctors may only accept or start an appointment. Complete it by saving the consultation workspace.'}, status=400)
+        if changes['status'] == 'Confirmed':
+            if appointment.status not in ('Requested', 'Scheduled'):
+                return json_response({'error': 'Only requested appointments can be accepted.'}, status=409)
+            if appointment.patient.assigned_doctor_id not in (None, req_user.id):
+                return json_response({'error': 'Reception must route this patient to you before you can accept.'}, status=403)
+            pending_assignment = appointment.patient.assignment_history.filter(doctor=req_user, status='Pending').first()
+            if appointment.status == 'Requested' and not pending_assignment and appointment.patient.assigned_doctor_id is not None:
+                return json_response({'error': 'This appointment has no pending receptionist assignment.'}, status=409)
+            appointment.patient.assignment_history.filter(status='Active').exclude(doctor=req_user).update(status='Reassigned')
+            if pending_assignment:
+                pending_assignment.status = 'Active'
+                pending_assignment.save(update_fields=['status'])
+            elif appointment.patient.assigned_doctor_id is None:
+                DoctorAssignment.objects.create(
+                    patient=appointment.patient, doctor=req_user, status='Active',
+                    notes='Accepted receptionist appointment request',
+                )
+            if appointment.patient.assigned_doctor_id is None:
+                appointment.patient.assigned_doctor = req_user
+                appointment.patient.assigned_at = timezone.now()
+                appointment.patient.save(update_fields=['assigned_doctor', 'assigned_at', 'updated_at'])
+            appointment.patient.appointments.filter(
+                doctor=req_user, status='Requested',
+            ).exclude(pk=appointment.pk).update(status='Cancelled')
+            appointment.status = 'Confirmed'
+            appointment.save(update_fields=['status', 'updated_at'])
+            record_audit(request, 'ACCEPT_APPOINTMENT', 'Appointment', appointment.appointment_code, appointment.patient)
+            return json_response(appointment_payload(appointment, req_user))
+        if changes['status'] != 'In Progress':
+            return json_response({'error': 'Doctors may only accept a request or start a confirmed appointment.'}, status=400)
+        if not patient_assigned_or_consented_for_doctor(appointment.patient, req_user):
+            return json_response({'error': 'Reception must assign this patient to you, or the patient must grant consent, before care can start.'}, status=403)
+        if appointment.status != 'Confirmed':
             return json_response({'error': 'This appointment cannot be started in its current status.'}, status=409)
         appointment.status = 'In Progress'
         appointment.started_at = timezone.now()
@@ -731,8 +787,12 @@ def appointment_update_status(request, appt_id):
         if appointment.status in ['Completed', 'Cancelled', 'No Show']:
             return json_response({'error': 'This appointment is no longer editable.'}, status=409)
         new_status = changes.pop('status', None)
-        if new_status and new_status not in ['Scheduled', 'Confirmed', 'Cancelled', 'No Show']:
+        if new_status and new_status not in ['Requested', 'Scheduled', 'Confirmed', 'Cancelled', 'No Show']:
             return json_response({'error': 'Receptionists may schedule, confirm, cancel, or mark a no-show.'}, status=400)
+        if appointment.status == 'Requested' and new_status in ('Cancelled', 'No Show'):
+            appointment.patient.assignment_history.filter(
+                doctor=appointment.doctor, status='Pending',
+            ).update(status='Reassigned')
         if 'doctor_id' in changes:
             doctor = hospital.doctors.filter(id=changes.pop('doctor_id'), role='doctor', is_available=True).first()
             if not doctor:
@@ -769,7 +829,7 @@ def doctor_dashboard(request):
 
     today_appointments = doctor.appointments.filter(date=today)
     upcoming_appointments = doctor.appointments.filter(
-        Q(date__gt=today) | Q(date=today, status__in=['Scheduled', 'Confirmed', 'In Progress'])
+        Q(date__gt=today) | Q(date=today, status__in=['Requested', 'Scheduled', 'Confirmed', 'In Progress'])
     ).order_by('date', 'time')[:6]
 
     recent_consultations = doctor.consultations.filter(
@@ -823,6 +883,8 @@ def doctor_patient_session_start(request, patient_id):
         return json_response({**session.to_dict(), 'status': 'Ended' if session.ended_at else 'Active'})
     if request.method != 'POST':
         return HttpResponseNotAllowed(['GET', 'POST'])
+    if not patient_assigned_or_consented_for_doctor(patient, doctor):
+        return json_response({'error': 'Reception must assign this patient to you, or the patient must grant consent, before a care session can start.'}, status=403)
     patient = Patient.objects.select_for_update().get(pk=patient.pk)
     session = PatientCareSession.objects.filter(patient=patient, doctor=doctor, ended_at__isnull=True).first()
     created = session is None

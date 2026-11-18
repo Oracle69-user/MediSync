@@ -40,6 +40,15 @@ def patient_accessible_by_doctor(patient, profile):
     )
 
 
+def patient_assigned_or_consented_for_doctor(patient, profile):
+    """Require an explicit receptionist assignment or current patient consent to start care."""
+    return bool(
+        patient.assigned_doctor_id == profile.id
+        or PatientConsent.objects.filter(patient=patient, granted_to=profile, revoked_at__isnull=True)
+          .filter(Q(expires_at__isnull=True) | Q(expires_at__gt=timezone.now())).exists()
+    )
+
+
 def patient_has_active_doctor_session(patient, profile):
     return bool(
         patient.care_sessions.filter(doctor=profile, ended_at__isnull=True).exists()
@@ -65,6 +74,8 @@ def record_audit(request, action, resource_type, resource_id='', patient=None):
 def patient_payload(patient, profile):
     payload = patient.to_dict()
     if profile and profile.role == 'receptionist':
+        pending = patient.assignment_history.filter(status='Pending').select_related('doctor').order_by('-assigned_at').first()
+        payload['pending_doctor'] = pending.doctor.title if pending else None
         for field in ('address', 'condition', 'blood_group', 'emergency_contact', 'allergies'):
             payload.pop(field, None)
     return payload

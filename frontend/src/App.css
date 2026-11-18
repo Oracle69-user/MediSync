@@ -161,6 +161,7 @@
 .appointment-person > span, .prescription-person > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #98a39c; font-size: 9px; }
 .status { flex: 0 0 auto; padding: 4px 7px; border-radius: 20px; display: inline-flex; align-items: center; gap: 5px; background: #f1f6f1; color: #5b8c67; font-size: 8px; font-weight: 600; white-space: nowrap; }
 .status-dot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.status-requested { background: #fbf1e7; color: #a8783e; }
 .status-waiting { background: #f9f3e8; color: #b1854c; }
 .status-in-progress { background: #eff3fb; color: #6984b3; }
 .status-low-stock { background: #fbf1e7; color: #b17c42; }

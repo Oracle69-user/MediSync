@@ -44,7 +44,7 @@ export function LoginPage({ onLogin, onRegister }) {
             <span className="brand-name">medi<span>sync</span><small>HEALTHCARE, IN HARMONY</small></span>
           </div>
           <h2>{registerMode ? 'Create a patient account' : 'Sign in to MediSync'}</h2>
-          <p>{registerMode ? 'Create a secure account to review your records and manage doctor access.' : 'Enter your account credentials to continue.'}</p>
+          <p>{registerMode ? 'Create a secure account to review your records and manage doctor access.' : 'One sign-in opens the workspace for your account: Doctor, Reception, Pharmacy, Patient, or Hospital Management.'}</p>
         </div>
 
         {error && <div role="alert" className="login-error">{error}</div>}

@@ -137,6 +137,7 @@ class DoctorAssignment(models.Model):
 
 class Appointment(models.Model):
     STATUS_CHOICES = [
+        ('Requested', 'Requested'),
         ('Scheduled', 'Scheduled'),
         ('Confirmed', 'Confirmed'),
         ('In Progress', 'In Progress'),

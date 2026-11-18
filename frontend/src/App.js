@@ -52,7 +52,6 @@ function App() {
   const [medicines, setMedicines] = useState([]);
   const [doctors, setDoctors] = useState([]);
   const [prescriptions, setPrescriptions] = useState([]);
-  const [pharmacyPurchases, setPharmacyPurchases] = useState([]);
   const [receptionOverview, setReceptionOverview] = useState(null);
   const [doctorDashboard, setDoctorDashboard] = useState(null);
   const [pharmacyDashboard, setPharmacyDashboard] = useState(null);
@@ -118,7 +117,6 @@ function App() {
         setPharmacyExtra({ ...extra, alerts: Array.isArray(extra.alerts) ? extra.alerts : [], batches: Array.isArray(extra.batches) ? extra.batches : [], suppliers: Array.isArray(extra.suppliers) ? extra.suppliers : [], transactions: Array.isArray(extra.transactions) ? extra.transactions : [], rules: Array.isArray(extra.rules) ? extra.rules : [], orders: Array.isArray(extra.orders) ? extra.orders : [], purchases: Array.isArray(extra.purchases) ? extra.purchases : [] });
       }
       if ('prescriptions' in next) setPrescriptions(Array.isArray(next.prescriptions) ? next.prescriptions : []);
-      if ('medicalReports' in next) setMedicalReports(Array.isArray(next.medicalReports) ? next.medicalReports : []);
       if ('hospitalDashboard' in next) setHospitalDashboard(next.hospitalDashboard);
       if ('hospitalDoctors' in next) setHospitalDoctors(Array.isArray(next.hospitalDoctors) ? next.hospitalDoctors : []);
       if ('hospitalPatients' in next) setHospitalPatients(Array.isArray(next.hospitalPatients) ? next.hospitalPatients : []);
@@ -256,7 +254,7 @@ function App() {
     try {
       await api.assignDoctor(patientId, doctorId, notes);
       await refreshData();
-      notify(`Successfully assigned to ${doc?.title || 'physician'}`);
+      notify(`Appointment request sent to ${doc?.title || 'physician'} for acceptance`);
     } catch (err) { setApiError(err.message); throw err; }
   };
 
@@ -271,16 +269,47 @@ function App() {
 
   const handleStartAppointment = async (appointment) => {
     try {
+      const session = await api.startPatientSession(appointment.patient_id);
       if (appointment.status !== 'In Progress') {
-        await api.updateAppointmentStatus(appointment.id, 'In Progress');
+        try { await api.updateAppointmentStatus(appointment.id, 'In Progress'); }
+        catch (error) {
+          await api.endPatientSession(session.id).catch(() => {});
+          throw error;
+        }
       }
-      const history = await api.getPatientHistory(appointment.patient_id);
+      const history = await api.getPatientSessionRecords(appointment.patient_id, session.id);
+      setHistoryCareSession(session);
+      setSessionPatientHistory(history);
       setAppointmentWorkspace(appointment);
       setAppointmentHistory(history);
       setConsultingPatient(history.patient);
       await refreshData();
     } catch (err) {
       setApiError(err.message || 'Could not open this appointment workspace.');
+    }
+  };
+
+  const handleOpenMedicalHistory = async (patientId) => {
+    try {
+      setApiError('');
+      const session = await api.startPatientSession(patientId);
+      const history = await api.getPatientSessionRecords(patientId, session.id);
+      setHistoryCareSession(session);
+      setSessionPatientHistory(history);
+      setHistoryPatientId(patientId);
+    } catch (err) {
+      setApiError(err.message || 'Could not open this patient record.');
+    }
+  };
+
+  const handleCloseMedicalHistory = async () => {
+    const session = historyCareSession;
+    setHistoryPatientId(null);
+    setHistoryCareSession(null);
+    setSessionPatientHistory(null);
+    if (session) {
+      try { await api.endPatientSession(session.id); }
+      catch (err) { setApiError(`Could not confirm patient session closure: ${err.message}`); }
     }
   };
 
@@ -417,7 +446,6 @@ function App() {
     Prescriptions: 'Prescriptions',
     Profile: 'Profile & settings',
     Reception: 'Reception desk',
-    Dashboard: 'Dashboard',
     POS: 'Point of Sale',
     Inventory: 'Inventory',
     Purchase: 'Purchase',
@@ -455,7 +483,8 @@ function App() {
                 <span>{item.appointment_id} · {item.detail}</span>
               </div>
               <Status>{item.status}</Status>
-              {currentUser.role === 'doctor' && ['Scheduled', 'Confirmed', 'In Progress'].includes(item.status) && <button className="soft-button" onClick={() => handleStartAppointment(item)}>{item.status === 'In Progress' ? 'Continue appointment' : 'Start Appointment'}</button>}
+              {currentUser.role === 'doctor' && ['Requested', 'Scheduled'].includes(item.status) && <button className="soft-button" onClick={() => handleUpdateAppointmentStatus(item.id, 'Confirmed')}>Accept appointment</button>}
+              {currentUser.role === 'doctor' && ['Confirmed', 'In Progress'].includes(item.status) && <button className="soft-button" onClick={() => handleStartAppointment(item)}>{item.status === 'In Progress' ? 'Continue appointment' : 'Start Appointment'}</button>}
               {currentUser.role === 'receptionist' && ['Scheduled', 'Confirmed'].includes(item.status) && <><button className="soft-button" onClick={() => openAppointmentDialog(item)}>Reschedule</button><button className="cancel-button" onClick={() => handleUpdateAppointmentStatus(item.id, { status: 'Cancelled' })}>Cancel</button></>}
             </div>
           ))
@@ -508,14 +537,14 @@ function App() {
                 </td>
                 <td className="muted-cell">{patient.id}</td>
                 <td><span className="badge badge-mint">{patient.condition}</span></td>
-                <td>{patient.assigned_doctor?.title || 'Unassigned'}</td>
+                <td>{patient.assigned_doctor?.title || (patient.pending_doctor ? `Awaiting ${patient.pending_doctor}` : 'Unassigned')}</td>
                 <td className="muted-cell">{patient.lastVisit}</td>
                 <td>
                   <div style={{ display: 'flex', gap: 4 }}>
                     {currentUser.role === 'doctor' && <button
                       className="icon-button"
                       aria-label={`View ${patient.name}`}
-                      onClick={() => setHistoryPatientId(patient.id)}
+                      onClick={() => handleOpenMedicalHistory(patient.id)}
                       title="Medical History"
                     >
                       <Icon name="file" />
@@ -821,10 +850,11 @@ function App() {
               assignedPatients={assignedPatients}
               appointments={appointments}
               query={query}
-              onOpenMedicalHistory={(pId) => setHistoryPatientId(pId)}
+              onOpenMedicalHistory={handleOpenMedicalHistory}
               onOpenNewConsultation={handleStartConsultation}
               onOpenNewAppointment={() => openAppointmentDialog()}
               onStartAppointment={handleStartAppointment}
+              onAcceptAppointment={(item) => handleUpdateAppointmentStatus(item.id, 'Confirmed')}
               notify={notify}
             />
           )}
@@ -849,7 +879,6 @@ function App() {
           {currentUser.role === 'pharmacist' && ['Dashboard', 'POS / Sales', 'Inventory', 'Purchase / Vendors', 'Customers / Due', 'Reports', 'Cash Management', 'Users & Settings'].includes(active) && (
             <PharmacyPortal
               section={active}
-              onNavigate={setActive}
               dashboard={pharmacyDashboard}
               currentUser={currentUser}
               medicines={medicines}
@@ -873,7 +902,6 @@ function App() {
               notify={notify}
               theme={dashboardTheme}
               activeView={pharmacyView}
-              onNavigate={setPharmacyView}
               onOpenPOS={openPharmacyPOS}
               onCheckout={handlePharmacyCheckout}
               onImportStock={handleStockImport}
