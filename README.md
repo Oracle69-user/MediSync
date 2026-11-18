@@ -29,4 +29,4 @@ Hospital Management accounts use `HospitalDemo!2026`: `admin`, `reception`, `doc
 
 ## AI summaries
 
-Clinical history summaries use the Ollama model configured by `MEDISYNC_RAG_LLM_MODEL` (default `qwen3.5:9b`) through `MEDISYNC_OLLAMA_URL` (default `http://127.0.0.1:11434`). The summary prompt limits the data description to one paragraph of at most 60 words. Summaries are clinician support and must be reviewed by a clinician.
+Clinical history summaries use the Ollama model configured by `MEDISYNC_RAG_LLM_MODEL` (default `qwen3.5:9b`) through `MEDISYNC_OLLAMA_URL` (default `http://127.0.0.1:11434`). The summary prompt asks for a one-paragraph data description of at most 60 words; the response validator does not enforce this length. Summaries are clinician support and must be reviewed by a clinician.

@@ -153,7 +153,7 @@ function App() {
     try {
       if (workspace === 'hospital') {
         const response = await api.loginHospital(credentials);
-        const hospitalAppUrl = process.env.REACT_APP_HOSPITAL_APP_URL || 'http://localhost:3001';
+        const hospitalAppUrl = process.env.REACT_APP_HOSPITAL_APP_URL || 'http://localhost:3003';
         const handoff = new URLSearchParams({ access: response.access, refresh: response.refresh });
         window.location.assign(`${hospitalAppUrl}/#${handoff.toString()}`);
         return;

@@ -2,7 +2,7 @@
 
 MediSync is an isolated Django + React hospital management project. It lives entirely under this folder and uses its own SQLite database (`backend/hospitalmanagement.sqlite3`). It does not import or connect to the original `cfc-finals/backend` or `cfc-finals/frontend` application.
 
-From the repository root, `./run-local.sh` starts this app alongside the MediSync app. The MediSync sign-in page has a **Hospital Management** choice that signs into this app and routes the user here. The HMS API and frontend use ports 8001 and 3001 when started by that launcher.
+From the repository root, `./run-local.sh` starts this app alongside the MediSync app. The MediSync sign-in page has a **Hospital Management** choice that signs into this app and routes the user here. The HMS API and frontend use ports 8001 and 3003 when started by that launcher.
 
 ## Start locally
 
