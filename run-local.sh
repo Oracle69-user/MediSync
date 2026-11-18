@@ -32,7 +32,7 @@ start_core_backend() {
     cd "$ROOT_DIR/backend"
     if [ -f .env ]; then set -a; . ./.env; set +a; fi
     python3 manage.py migrate --noinput
-    exec env CORS_ALLOWED_ORIGINS="${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}" \
+    exec env CORS_ALLOWED_ORIGINS="${CORS_ALLOWED_ORIGINS:-http://localhost:3002,http://127.0.0.1:3002,http://localhost:3003,http://127.0.0.1:3003}" \
       MEDISYNC_OLLAMA_URL="${MEDISYNC_OLLAMA_URL:-http://127.0.0.1:11434}" \
       MEDISYNC_RAG_LLM_MODEL="${MEDISYNC_RAG_LLM_MODEL:-qwen3.5:9b}" \
       MEDISYNC_RAG_EMBEDDING_MODEL="${MEDISYNC_RAG_EMBEDDING_MODEL:-nomic-embed-text:latest}" \
@@ -52,7 +52,7 @@ start_hospital_backend() {
     if ! python3 manage.py shell -c "from django.contrib.auth.models import User; raise SystemExit(0 if User.objects.exists() else 1)"; then
       python3 manage.py seed_demo
     fi
-    exec env CORS_ALLOWED_ORIGINS="${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000},http://localhost:3001,http://127.0.0.1:3001,http://localhost:3002,http://127.0.0.1:3002" \
+    exec env CORS_ALLOWED_ORIGINS="${CORS_ALLOWED_ORIGINS:-http://localhost:3002,http://127.0.0.1:3002,http://localhost:3003,http://127.0.0.1:3003}" \
       python3 manage.py runserver 127.0.0.1:8001
   ) &
   backend_pid=$!
@@ -83,7 +83,7 @@ start_frontend() {
   if curl -sS --max-time 2 "http://127.0.0.1:$port/" >/dev/null 2>&1; then return; fi
   (
     cd "$directory"
-    exec env PORT="$port" BROWSER=none REACT_APP_API_URL="$api_url" REACT_APP_HOSPITAL_API_URL=http://127.0.0.1:8001/api REACT_APP_HOSPITAL_APP_URL=http://localhost:3001 npm start
+    exec env PORT="$port" BROWSER=none REACT_APP_API_URL="$api_url" REACT_APP_HOSPITAL_API_URL=http://127.0.0.1:8001/api REACT_APP_HOSPITAL_APP_URL=http://localhost:3003 npm start
   ) &
   frontend_pid=$!
   PIDS="$PIDS $frontend_pid"
@@ -93,12 +93,11 @@ start_frontend() {
 start_tunnel
 start_core_backend
 start_hospital_backend
-start_frontend 3000 "$ROOT_DIR/frontend" /api
 start_frontend 3002 "$ROOT_DIR/frontend" /api
-start_frontend 3001 "$ROOT_DIR/hospitalmanagement/frontend" http://127.0.0.1:8001/api
+start_frontend 3003 "$ROOT_DIR/hospitalmanagement/frontend" http://127.0.0.1:8001/api
 
-echo "MediSync sign-in: http://localhost:3000 or http://localhost:3002"
-echo "Hospital Management app: http://localhost:3001"
+echo "MediSync sign-in: http://localhost:3002"
+echo "Hospital Management app: http://localhost:3003"
 echo "The MediSync sign-in page can route you into Hospital Management."
 echo "Press Ctrl+C to stop services started by this script."
 while :; do sleep 3600; done
