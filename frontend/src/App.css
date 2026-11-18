@@ -306,6 +306,11 @@ tbody tr:hover { background: #fcfdfc; }
 .login-submit-btn:hover { background: var(--green-900); }
 .login-submit-btn:active { transform: scale(0.99); }
 .login-footer-note { margin-top: 20px; text-align: center; font-size: 10px; color: var(--ink-faint); border-top: 1px solid #f1f4f2; padding-top: 16px; }
+.login-workspace-picker { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: -5px 0 18px; }
+.login-workspace-picker button { display: grid; gap: 4px; min-width: 0; padding: 11px; border: 1px solid #e2eae4; border-radius: 9px; background: #fbfcfb; color: #41594c; text-align: left; cursor: pointer; }
+.login-workspace-picker button.active { border-color: #79a98a; background: #f0f7f2; box-shadow: 0 0 0 2px #e6f1e9; }
+.login-workspace-picker strong { font-size: 11px; }
+.login-workspace-picker small { color: #819188; font-size: 9px; line-height: 1.4; }
 
 /* Sign out button */
 .signout-button { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 6px; border: 1px solid #eed5d5; background: #fff; color: #a96467; font: 700 10px var(--font); cursor: pointer; transition: background .15s; }

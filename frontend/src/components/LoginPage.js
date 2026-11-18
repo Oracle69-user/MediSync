@@ -10,13 +10,14 @@ export function LoginPage({ onLogin, onRegister }) {
   const [patientName, setPatientName] = useState('');
   const [patientAge, setPatientAge] = useState('');
   const [patientGender, setPatientGender] = useState('Other');
+  const [workspace, setWorkspace] = useState('core');
 
   const executeLogin = async (event) => {
     event.preventDefault();
     setLoading(true);
     setError('');
     try {
-      await onLogin({ username, password });
+      await onLogin({ username, password }, workspace);
     } catch (err) {
       setError(err.message || 'Authentication failed. Please verify your credentials.');
       setLoading(false);
@@ -43,9 +44,18 @@ export function LoginPage({ onLogin, onRegister }) {
             <span className="brand-mark"><span /><i /></span>
             <span className="brand-name">medi<span>sync</span><small>HEALTHCARE, IN HARMONY</small></span>
           </div>
-          <h2>{registerMode ? 'Create a patient account' : 'Sign in to MediSync'}</h2>
-          <p>{registerMode ? 'Create a secure account to review your records and manage doctor access.' : 'One sign-in opens the workspace for your account: Doctor, Reception, Pharmacy, Patient, or Hospital Management.'}</p>
+          <h2>{registerMode ? 'Create a patient account' : workspace === 'hospital' ? 'Sign in to Hospital Management' : 'Sign in to MediSync'}</h2>
+          <p>{registerMode ? 'Create a secure account to review your records and manage doctor access.' : 'Choose a workspace, then sign in with its account.'}</p>
         </div>
+
+        {!registerMode && <div className="login-workspace-picker" role="group" aria-label="Choose a workspace">
+          <button type="button" aria-pressed={workspace === 'core'} className={workspace === 'core' ? 'active' : ''} onClick={() => setWorkspace('core')}>
+            <strong>MediSync</strong><small>Doctor · Reception · Pharmacy · Patient</small>
+          </button>
+          <button type="button" aria-pressed={workspace === 'hospital'} className={workspace === 'hospital' ? 'active' : ''} onClick={() => { setWorkspace('hospital'); setError(''); }}>
+            <strong>Hospital Management</strong><small>Admin · Nursing · Laboratory · Billing</small>
+          </button>
+        </div>}
 
         {error && <div role="alert" className="login-error">{error}</div>}
 
@@ -59,7 +69,7 @@ export function LoginPage({ onLogin, onRegister }) {
           </button>
         </form>
 
-        <button type="button" className="text-button" onClick={() => { setRegisterMode(!registerMode); setError(''); setPassword(''); }}>{registerMode ? 'Back to sign in' : 'Create a patient account'}</button>
+        {workspace === 'core' && <button type="button" className="text-button" onClick={() => { setRegisterMode(!registerMode); setError(''); setPassword(''); }}>{registerMode ? 'Back to sign in' : 'Create a patient account'}</button>}
         <div className="login-footer-note"><span>Protected Healthcare Information System · Role-Based Access Control Active</span></div>
       </div>
     </div>

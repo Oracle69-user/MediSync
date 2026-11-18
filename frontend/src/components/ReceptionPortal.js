@@ -18,7 +18,7 @@ export function ReceptionPortal({
   const [subTab, setSubTab] = useState('queue'); // queue | directory | assignments
 
   const filteredPatients = patients.filter((p) =>
-    `${p.name} ${p.id} ${p.condition} ${p.phone} ${p.assigned_doctor?.title || ''} ${p.pending_doctor || ''}`.toLowerCase().includes(query.toLowerCase())
+    `${p.name} ${p.id} ${p.phone} ${p.assigned_doctor?.title || ''} ${p.pending_doctor || ''}`.toLowerCase().includes(query.toLowerCase())
   );
 
   const filteredAppointments = appointments.filter((a) =>
@@ -194,7 +194,7 @@ export function ReceptionPortal({
                 <tr>
                   <th>Patient</th>
                   <th>Patient ID</th>
-                  <th>Condition</th>
+                  <th>Phone</th>
                   <th>Assigned Physician</th>
                   <th>Last Visit</th>
                   <th>Actions</th>
@@ -214,9 +214,7 @@ export function ReceptionPortal({
                     </td>
                     <td className="muted-cell">{patient.id}</td>
                     <td>
-                      <span className="badge badge-mint" style={{ fontSize: 9 }}>
-                        {patient.condition || 'General'}
-                      </span>
+                      <span className="muted-cell">{patient.phone || 'Not provided'}</span>
                     </td>
                     <td>
                       {patient.assigned_doctor?.title ? (
@@ -305,7 +303,7 @@ export function ReceptionPortal({
                   <tr>
                     <th>Patient</th>
                     <th>ID</th>
-                    <th>Clinical Complaint</th>
+                    <th>Patient contact</th>
                     <th>Current Attending Doctor</th>
                     <th>Assignment Status</th>
                     <th>Action</th>
@@ -321,7 +319,7 @@ export function ReceptionPortal({
                         </div>
                       </td>
                       <td className="muted-cell">{p.id}</td>
-                      <td>{p.condition}</td>
+                      <td className="muted-cell">{p.phone || 'Not provided'}</td>
                       <td>
                         <strong>{p.assigned_doctor?.title || (p.pending_doctor ? `Awaiting ${p.pending_doctor}` : 'None (Unassigned)')}</strong>
                       </td>

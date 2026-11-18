@@ -1,14 +1,14 @@
 # MediSync Hackathon Project
 
-The Doctor, Reception, Pharmacy, Patient, and Hospital Management workspaces run in one React app and use the same login page. The signed-in account's role opens its matching workspace. The hospital operations UI is `HospitalPortal` in `frontend/src/components/HospitalPortal.js`; the `hospital/` and `MediSyncAI/` folders at the repository root contain generated build artifacts, not a second source app.
+The project has two applications: the MediSync clinical/pharmacy system and a full Hospital Management System in `hospitalmanagement/`. The main sign-in page offers both workspaces. Choose **Hospital Management** there to authenticate against its separate user database and open the HMS app. The apps keep separate databases and demo accounts.
 
 ## Run locally
 
-Install the backend requirements and frontend dependencies once:
+Install both backends and frontends once:
 
 ```sh
-python3 -m pip install -r backend/requirements.txt
-cd frontend && npm ci && cd ..
+python3 -m pip install -r backend/requirements.txt -r hospitalmanagement/backend/requirements.txt
+cd frontend && npm ci && cd ../hospitalmanagement/frontend && npm ci && cd ../..
 ```
 
 Then start the app with:
@@ -17,9 +17,15 @@ Then start the app with:
 ./run-local.sh
 ```
 
-The script applies database migrations, starts Django on port 8000 and React on port 3000, and opens `ssh home` as an Ollama tunnel when the local Ollama endpoint is not already reachable. It reuses services already responding on those ports. Press Ctrl+C to stop services started by the script.
+The script applies both database migrations, seeds fictional HMS accounts on first launch, starts both Django APIs (ports 8000 and 8001) and React apps (ports 3000 and 3001), and opens `ssh home` as an Ollama tunnel when the local Ollama endpoint is not already reachable. It reuses services already responding on those ports. Press Ctrl+C to stop services started by the script.
 
-For a fresh database, copy `backend/.env.example` to `backend/.env`, set a unique `DJANGO_SECRET_KEY` and generated `MEDISYNC_FIELD_ENCRYPTION_KEY`, then run `python3 backend/manage.py seed_demo_accounts` after the first launch. Existing local demo accounts are listed in the backend README. They are for local presentations only.
+For a fresh MediSync database, copy `backend/.env.example` to `backend/.env`, set a unique `DJANGO_SECRET_KEY` and generated `MEDISYNC_FIELD_ENCRYPTION_KEY`, then run `python3 backend/manage.py seed_demo_accounts` after the first launch. The launcher seeds the separate HMS demo users on first launch. Demo accounts are for local presentations only.
+
+## Demo sign-ins
+
+MediSync staff accounts use `test123`: `saroj.thapa` (doctor), `receptionist.alex` (reception), `pharma.sam` (pharmacy), and `suju` (the original hospital overview role). The synthetic patient Sugam is `PT-2082` and does not have a patient login account.
+
+Hospital Management accounts use `HospitalDemo!2026`: `admin`, `reception`, `doctor`, `nurse`, `pharmacist`, `labtech`, `billing`, and `patient`.
 
 ## AI summaries
 

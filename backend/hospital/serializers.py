@@ -1,4 +1,5 @@
 from rest_framework import serializers
+from decimal import Decimal, InvalidOperation
 from .models import Patient, Medicine
 
 
@@ -35,6 +36,15 @@ class MedicineSerializer(serializers.ModelSerializer):
         if value < 0:
             raise serializers.ValidationError('Minimum stock threshold cannot be negative.')
         return value
+
+    def validate_unit_price(self, value):
+        try:
+            price = Decimal(value)
+        except (InvalidOperation, TypeError, ValueError):
+            raise serializers.ValidationError('Unit price must be a valid nonnegative amount.')
+        if not price.is_finite() or price < 0:
+            raise serializers.ValidationError('Unit price must be a valid nonnegative amount.')
+        return price
 
 
 class PatientAccountRegistrationSerializer(serializers.Serializer):

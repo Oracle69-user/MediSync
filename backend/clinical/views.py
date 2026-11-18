@@ -17,7 +17,7 @@ from hospital.models import (UserProfile, Patient, DoctorAssignment, Appointment
 from hospital.fields import _cipher
 from hospital.serializers import PatientRegistrationSerializer, AppointmentInputSerializer, AppointmentUpdateInputSerializer, ConsultationInputSerializer, PrescriptionInputSerializer
 from hospital.api.common import json_response, get_request_user, parse_body, patient_accessible_by_doctor, patient_assigned_or_consented_for_doctor, patient_has_active_doctor_session, record_audit, patient_payload, receptionist_hospital, assignment_payload, appointment_payload
-from .rag import parse_document, section_chunks, embed_texts, hybrid_rank, generate_grounded_answer, generate_clinical_summary
+from .rag import parse_document, section_chunks, embed_texts, hybrid_rank, generate_grounded_answer, generate_clinical_summary, generate_brief_summary, concise_sentence
 
 
 def _rag_patient(patient_key):
@@ -220,7 +220,10 @@ def patient_rag_query(request):
         record_audit(request,'QUERY_PATIENT_RAG','PatientRecordChunk','no-sources',patient)
         return json_response({'patient_id':patient.patient_id,'answer':'The requested information is not available in the provided patient records.','sources':[]},status=200)
     try:
-        query_vector=embed_texts([question])[0]
+        vectors=embed_texts([question])
+        if not vectors or not vectors[0]:
+            raise RuntimeError('The local embedding service returned no query vector.')
+        query_vector=vectors[0]
         for chunk in chunks: chunk.embedding=loads(chunk.embedding)
         sources=hybrid_rank(question,query_vector,chunks)
         answer=generate_grounded_answer(question,sources)
@@ -290,7 +293,7 @@ def patient_record_summary(request):
             'uploaded_by': report.uploaded_by.title, 'is_synthetic': patient.is_synthetic,
         }
         report_records.append(row)
-        add_reference(source_id, row['record_date'], 'Medical report', report.title, json.dumps(row, ensure_ascii=False), f'/api/doctor/reports/{report.id}/document/')
+        add_reference(source_id, row['record_date'], 'Medical report', report.title, json.dumps(row, ensure_ascii=False), f'/doctor/reports/{report.id}/document/')
 
     if patient.condition and not context['conditions']:
         source_id = f'patient:{patient.patient_id}'
@@ -324,10 +327,21 @@ def patient_record_summary(request):
         for idx, chunk in enumerate(sources, 1):
             source_id=f'S{idx}'
             add_reference(source_id, chunk.record_date.isoformat(), chunk.document_type, chunk.source_name or f'Record chunk {chunk.id}', chunk.content)
-        records['retrieved_excerpts']=[{'source_reference':f'S{idx}','record_date':chunk.record_date.isoformat(),'document_type':chunk.document_type,'text':chunk.content} for idx,chunk in enumerate(sources,1)]
         summary=generate_clinical_summary(patient.patient_id, records, references)
     except RuntimeError as exc:
         return json_response({'error':str(exc)},status=503)
+
+    # Keep retrieved past reports visible if the model returns valid JSON but
+    # omits historical findings. This is a cited extractive fallback, not a
+    # model-generated clinical claim.
+    if not summary['relevant_medical_history']:
+        summary['relevant_medical_history'] = [
+            {
+                'text': f"{chunk.document_type} record excerpt: {chunk.content[:600]}",
+                'source_references': [f'S{idx}'],
+            }
+            for idx, chunk in enumerate(sources, 1)
+        ]
 
     # These fields are sourced directly from authorized database records so a
     # generation error cannot invent the current conditions, medications, or labs.
@@ -362,6 +376,34 @@ def patient_record_summary(request):
     if not consultation_records and not context['lab_results'] and not report_records and not sources:
         missing.append('No previous consultations, laboratory results, or reports are recorded.')
     summary['missing_information']=list(dict.fromkeys(missing))
+    if not summary['brief_summary']['text']:
+        fallback_rows = []
+        for field in (
+            'important_clinical_highlights', 'historical_changes',
+            'relevant_medical_history', 'important_lab_findings',
+            'previous_diagnoses', 'active_conditions',
+        ):
+            fallback_rows = [
+                row for row in summary[field]
+                if 'record excerpt:' not in row['text'].casefold()
+            ]
+            if fallback_rows:
+                break
+        if fallback_rows:
+            selected = fallback_rows[:2]
+            try:
+                ai_brief = generate_brief_summary(selected, references)
+            except RuntimeError:
+                ai_brief = {'text': '', 'source_references': []}
+            if ai_brief['text']:
+                summary['brief_summary'] = ai_brief
+            else:
+                summary['brief_summary'] = {
+                    'text': concise_sentence('; '.join(row['text'].rstrip('. ') for row in selected)),
+                    'source_references': list(dict.fromkeys(
+                        ref for row in selected for ref in row['source_references']
+                    )),
+                }
     citations=references
     record_audit(request,'SUMMARIZE_PATIENT_RECORD','PatientRecordChunk',patient.patient_id,patient)
     return json_response({'patient_id':patient.patient_id,'summary':summary,'sources':citations},status=200)
@@ -966,7 +1008,7 @@ def doctor_patient_history(request, patient_id):
         'consultations': [c.to_dict() for c in consultations],
         'prescriptions': [p.to_dict() for p in prescriptions],
         'appointments': [a.to_dict() for a in appointments],
-        'reports': [{'id': r.id, 'title': r.title, 'report_type': r.report_type, 'recorded_at': r.recorded_at.isoformat(), 'uploaded_by': r.uploaded_by.title, 'document_url': f'/api/doctor/reports/{r.id}/document/'} for r in reports],
+        'reports': [{'id': r.id, 'title': r.title, 'report_type': r.report_type, 'recorded_at': r.recorded_at.isoformat(), 'uploaded_by': r.uploaded_by.title, 'document_url': f'/doctor/reports/{r.id}/document/'} for r in reports],
     })
 
 

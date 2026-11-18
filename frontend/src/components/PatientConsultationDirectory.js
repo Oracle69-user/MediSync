@@ -49,7 +49,9 @@ export function PatientConsultationDirectory({ patients = [], medicines = [], qu
     }))
     .filter((prescription) => prescription.items.length > 0);
   const summaryParagraphs = [
-    ...(clinicalSummary?.relevant_medical_history || []).slice(0, 1),
+    ...(clinicalSummary?.brief_summary?.text
+      ? [{ text: clinicalSummary.brief_summary.text, source_references: clinicalSummary.brief_summary.source_references || [] }]
+      : (clinicalSummary?.relevant_medical_history || []).slice(0, 1)),
   ].filter((item) => item && typeof item.text === 'string' && item.text.trim());
 
   useEffect(() => {

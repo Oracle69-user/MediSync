@@ -16,7 +16,7 @@ function mockApi(user = doctor) {
   const medicines = [{ id: 3, name: 'Amoxicillin', detail: '500mg · Capsules', category: 'Antibiotics', stock: 20, min_threshold: 5, price: '$12.50', unit_price: 12.5, status: 'In stock', expiry_date: '2027-05-20' }];
   let authenticatedUser = user;
   global.fetch = jest.fn(async (url, options = {}) => {
-    const path = String(url).replace(/^.*:8000\/api/, '');
+    const path = String(url).replace(/^(?:https?:\/\/[^/]+)?\/api/, '');
     const data = typeof options.body === 'string' ? JSON.parse(options.body) : {};
     let result = {};
     let status = 200;
@@ -46,7 +46,7 @@ function mockApi(user = doctor) {
     else if (path === '/pharmacy/customers/') result = []
     else if (path === '/pharmacy/checkout/' && options.method === 'POST') { const medicine = medicines.find((row) => row.id === data.items[0].medicine_id); medicine.stock -= data.items[0].quantity; result = { bill_number: 'MS-TEST-31', created_at: '2026-11-18T10:00:00Z', customer: 'Walk-in customer', payment_method: data.payment_method, status: 'Paid', subtotal: 25, discount: 0, tax: 0, total: 25, items: [{ name: medicine.name, quantity: data.items[0].quantity, line_total: 25 }] }; status = 201; }
     else if (path === '/pharmacy/dashboard/') result = { total_medicines: 1, available_stock: 20, low_stock_count: 0, out_of_stock_count: 0, expired_count: 0, pending_prescriptions: 0, dispensed_today: 0, recent_transactions: [] };
-    else if (path === '/pharmacy/sales/' && options.method === 'POST') { result = { id: 31, reference: 'POS-TEST-31', subtotal: 25, discount: Number(data.discount || 0), total: 25 - Number(data.discount || 0), customer_name: data.customer_name || '', cashier: 'Sam Test', created_at: '2026-11-18T10:00:00Z', items: [{ medicine_id: 3, name: 'Amoxicillin', quantity: Number(data.items?.[0]?.quantity || 1), unit_price: 12.5 }] }; status = 201; }
+    else if (path === '/pharmacy/sales/' && options.method === 'POST') { const medicine = medicines.find((row) => row.id === data.items[0].medicine_id); medicine.stock -= data.items[0].quantity; result = { id: 31, reference: 'POS-TEST-31', subtotal: 25, discount: Number(data.discount || 0), total: 25 - Number(data.discount || 0), customer_name: data.customer_name || '', cashier: 'Sam Test', created_at: '2026-11-18T10:00:00Z', items: [{ medicine_id: 3, name: 'Amoxicillin', quantity: Number(data.items?.[0]?.quantity || 1), unit_price: 12.5 }] }; status = 201; }
     else if (path === '/pharmacy/import/' && options.method === 'POST') { result = { created: 1, updated: 0, errors: [] }; }
     else if (path === '/pharmacy/purchases/') result = [];
     else if (path === '/pharmacy/prescriptions/') result = [];
@@ -176,14 +176,14 @@ test('pharmacy inventory and checkout persist through the live API workflow', as
   await userEvent.click(screen.getByRole('button', { name: 'POS' }));
   expect(await screen.findByRole('heading', { name: 'Sales orders & billing' })).toBeInTheDocument();
   await userEvent.click(screen.getByRole('button', { name: 'New sale' }));
-  expect(await screen.findByRole('heading', { name: 'New sale' })).toBeInTheDocument();
+  expect(await screen.findByRole('heading', { name: 'New cash sale' })).toBeInTheDocument();
   await userEvent.click(await screen.findByRole('button', { name: 'Add Amoxicillin' }));
-  await userEvent.clear(screen.getByLabelText('Amoxicillin quantity'));
-  await userEvent.type(screen.getByLabelText('Amoxicillin quantity'), '2');
-  await userEvent.click(screen.getByRole('button', { name: /Complete sale/ }));
-  expect(await screen.findByText('Invoice MS-TEST-31')).toBeInTheDocument();
+  await userEvent.clear(screen.getByLabelText('Quantity of Amoxicillin'));
+  await userEvent.type(screen.getByLabelText('Quantity of Amoxicillin'), '2');
+  await userEvent.click(screen.getByRole('button', { name: 'Complete cash sale and create bill' }));
+  expect(await screen.findByText('POS-TEST-31')).toBeInTheDocument();
   expect(server.medicines[0].stock).toBe(18);
-  expect(global.fetch).toHaveBeenCalledWith(expect.stringContaining('/pharmacy/checkout/'), expect.objectContaining({ method: 'POST', body: expect.stringContaining('"quantity":2') }));
+  expect(global.fetch).toHaveBeenCalledWith(expect.stringContaining('/pharmacy/sales/'), expect.objectContaining({ method: 'POST', body: expect.stringContaining('"quantity":2') }));
 });
 
 test('patient can register, view health history and manage doctor consent', async () => {

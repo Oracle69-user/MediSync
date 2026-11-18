@@ -149,8 +149,15 @@ function App() {
     return () => { activeSession = false; };
   }, [isLoggedIn]);
 
-  const handleLogin = async (credentials) => {
+  const handleLogin = async (credentials, workspace = 'core') => {
     try {
+      if (workspace === 'hospital') {
+        const response = await api.loginHospital(credentials);
+        const hospitalAppUrl = process.env.REACT_APP_HOSPITAL_APP_URL || 'http://localhost:3001';
+        const handoff = new URLSearchParams({ access: response.access, refresh: response.refresh });
+        window.location.assign(`${hospitalAppUrl}/#${handoff.toString()}`);
+        return;
+      }
       const res = await api.login(credentials);
       if (res && res.user) {
         setCurrentUser(res.user);
@@ -315,11 +322,13 @@ function App() {
 
   const handleStartConsultation = async (patient) => {
     try {
+      const localNow = new Date();
+      const localDate = `${localNow.getFullYear()}-${String(localNow.getMonth() + 1).padStart(2, '0')}-${String(localNow.getDate()).padStart(2, '0')}`;
       const appointment = await api.createAppointment({
         patient_id: patient.id,
         doctor_id: currentUser.id,
-        date: new Date().toISOString().slice(0, 10),
-        time: new Date().toTimeString().slice(0, 5),
+        date: localDate,
+        time: localNow.toTimeString().slice(0, 5),
         reason: 'Consultation',
       });
       await handleStartAppointment(appointment);
@@ -405,13 +414,27 @@ function App() {
 
   const handlePharmacyCheckout = async (payload) => {
     const receipt = await api.checkoutPharmacy(payload);
-    setPharmacyReceipt(receipt); setShowPharmacyCheckout(false); await refreshData(); return receipt;
+    const normalizedReceipt = {
+      ...receipt,
+      bill_number: receipt.bill_number || receipt.reference || '',
+      customer: receipt.customer || receipt.customer_name || 'Walk-in customer',
+      tax: Number(receipt.tax || 0),
+      items: (receipt.items || []).map((item) => ({
+        ...item,
+        name: item.name || item.medicine_name || 'Medicine',
+        line_total: item.line_total ?? Number(item.unit_price || 0) * Number(item.quantity || 0),
+      })),
+    };
+    setPharmacyReceipt(normalizedReceipt); setShowPharmacyCheckout(false); await refreshData(); return normalizedReceipt;
   };
   const openPharmacyPOS = async () => {
-    setShowPharmacyCheckout(true); setPosLoading(true); setPosLoadError('');
-    try { setPosInventory(await api.getPOSInventory()); }
+    setPosLoading(true); setPosLoadError('');
+    try {
+      const inventory = await api.getPOSInventory();
+      setPosInventory(Array.isArray(inventory) && inventory.length ? inventory : medicines);
+    }
     catch (error) { setPosLoadError(error.message || 'Could not load active inventory.'); }
-    finally { setPosLoading(false); }
+    finally { setPosLoading(false); setShowPharmacyCheckout(true); }
   };
   const handleStockImport = async (file) => { const result = await api.importStock(file); await refreshData(); notify(`Imported ${result.imported} inventory rows`); return result; };
 
@@ -661,6 +684,7 @@ function App() {
         { label: 'POS / Sales', icon: 'file', group: 'WORKSPACE' },
         { label: 'Inventory', icon: 'pill', group: 'WORKSPACE' },
         { label: 'Purchase / Vendors', icon: 'building', group: 'WORKSPACE' },
+        { label: 'Excel import', icon: 'file', group: 'WORKSPACE' },
         { label: 'Customers / Due', icon: 'users', group: 'MANAGEMENT' },
         { label: 'Reports', icon: 'activity', group: 'MANAGEMENT' },
         { label: 'Cash Management', icon: 'pulse', group: 'MANAGEMENT' },
@@ -719,8 +743,8 @@ function App() {
                 <button
                   key={item.label}
                   className={`nav-link ${active === item.label ? 'nav-active' : ''}`}
-                  aria-label={item.label === "POS / Sales" ? "POS" : item.label === "Purchase / Vendors" ? "Purchase" : item.label}
-                  onClick={() => { setActive(item.label); setQuery(''); setMobileNavOpen(false); if(currentUser.role==='pharmacist') setPharmacyView(item.label); }}
+                  aria-label={currentUser.role === 'pharmacist' && item.label === 'POS / Sales' ? 'POS' : currentUser.role === 'pharmacist' && item.label === 'Purchase / Vendors' ? 'Purchase' : undefined}
+                  onClick={() => { setActive(item.label); setQuery(''); setMobileNavOpen(false); if(currentUser.role==='pharmacist') { setPharmacyView(item.label); if(item.label==='POS / Sales') openPharmacyPOS(); } }}
                 >
                   <Icon name={item.icon} size={18} />
                   <span>{item.label}</span>
@@ -876,7 +900,7 @@ function App() {
             />
           )}
 
-          {currentUser.role === 'pharmacist' && ['Dashboard', 'POS / Sales', 'Inventory', 'Purchase / Vendors', 'Customers / Due', 'Reports', 'Cash Management', 'Users & Settings'].includes(active) && (
+          {currentUser.role === 'pharmacist' && ['Dashboard', 'POS', 'POS / Sales', 'Inventory', 'Purchase', 'Purchase / Vendors', 'Customers / Due', 'Reports', 'Cash Management', 'Users & Settings', 'Prescriptions', 'Stock movements', 'Excel import'].includes(active) && (
             <PharmacyPortal
               section={active}
               dashboard={pharmacyDashboard}
@@ -1028,8 +1052,8 @@ function App() {
           patientId={historyPatientId}
           initialHistory={sessionPatientHistory}
           onClose={handleCloseMedicalHistory}
-          onStartConsultation={(pt) => {
-            setHistoryPatientId(null);
+          onStartConsultation={async (pt) => {
+            await handleCloseMedicalHistory();
             handleStartConsultation(pt);
           }}
         />
@@ -1061,7 +1085,7 @@ function App() {
       )}
 
       {showPharmacyCheckout && <PharmacyCheckout medicines={posInventory} patients={patients} inventoryLoading={posLoading} inventoryError={posLoadError} onSubmit={handlePharmacyCheckout} onClose={() => setShowPharmacyCheckout(false)} />}
-      {pharmacyReceipt && <div className="modal-backdrop"><section className="pharm-receipt"><div className="receipt-print"><h2>MediSync Pharmacy</h2><p>Invoice {pharmacyReceipt.bill_number}</p><p>{new Date(pharmacyReceipt.created_at).toLocaleString()} · {pharmacyReceipt.customer}</p><hr/>{pharmacyReceipt.items.map((i,n)=><div key={n}><span>{i.name} × {i.quantity}</span><b>Rs. {Number(i.line_total).toFixed(2)}</b></div>)}<hr/><p>Subtotal Rs. {Number(pharmacyReceipt.subtotal).toFixed(2)}</p><p>Discount Rs. {Number(pharmacyReceipt.discount).toFixed(2)}</p><p>Tax Rs. {Number(pharmacyReceipt.tax).toFixed(2)}</p><h3>Total Rs. {Number(pharmacyReceipt.total).toFixed(2)}</h3><p>{pharmacyReceipt.payment_method} · {pharmacyReceipt.status}</p></div><footer><button onClick={() => window.print()}>Print</button><button onClick={() => setPharmacyReceipt(null)}>Close</button></footer></section></div>}
+      {pharmacyReceipt && <div className="modal-backdrop"><section className="pharm-receipt"><div className="receipt-print"><h2>Cash sale bill</h2><p>MediSync Pharmacy · Invoice</p><p>{pharmacyReceipt.bill_number}</p><p>{new Date(pharmacyReceipt.created_at).toLocaleString()} · {pharmacyReceipt.customer}</p><hr/>{pharmacyReceipt.items.map((i,n)=><div key={n}><span>{i.name} × {i.quantity}</span><b>Rs. {Number(i.line_total).toFixed(2)}</b></div>)}<hr/><p>Subtotal Rs. {Number(pharmacyReceipt.subtotal).toFixed(2)}</p><p>Discount Rs. {Number(pharmacyReceipt.discount).toFixed(2)}</p><p>Tax Rs. {Number(pharmacyReceipt.tax).toFixed(2)}</p><h3>Total Rs. {Number(pharmacyReceipt.total).toFixed(2)}</h3><p>{pharmacyReceipt.payment_method} · {pharmacyReceipt.status}</p></div><footer><button onClick={() => window.print()}>Print</button><button aria-label="Close bill" onClick={() => setPharmacyReceipt(null)}>Close</button></footer></section></div>}
 
       {restockingMedicine && (
         <RestockModal

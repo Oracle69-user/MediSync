@@ -1,4 +1,5 @@
-const API_BASE = process.env.REACT_APP_API_URL || 'http://127.0.0.1:8000/api';
+const API_BASE = process.env.REACT_APP_API_URL || '/api';
+const HOSPITAL_API_BASE = process.env.REACT_APP_HOSPITAL_API_URL || 'http://127.0.0.1:8001/api';
 const ACCESS_KEY = 'medisync_access';
 const REFRESH_KEY = 'medisync_refresh';
 
@@ -70,6 +71,14 @@ const query = (params = {}) => {
 
 export const api = {
   login: (credentials) => request('/auth/login/', 'POST', credentials),
+  loginHospital: async (credentials) => {
+    const response = await fetch(`${HOSPITAL_API_BASE}/auth/login/`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(credentials),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload.detail || 'Hospital Management sign-in failed. Check the account and password.');
+    return payload;
+  },
   logout: () => request('/auth/logout/', 'POST', { refresh: sessionStorage.getItem(REFRESH_KEY) }),
   registerPatient: (data) => request('/auth/register/', 'POST', data),
   getMe: () => request('/auth/me/'),
@@ -110,8 +119,30 @@ export const api = {
   getPrescriptions: (params = {}) => request(`/doctor/prescriptions/${query(params)}`),
   getPharmacyDashboard: () => request('/pharmacy/dashboard/'),
   getPharmacyCommerce: () => request('/pharmacy/commerce/'),
-  checkoutPharmacy: (data) => request('/pharmacy/checkout/', 'POST', data),
-  importStock: async (file) => { const form = new FormData(); form.append('file', file); return parseResponse(await fetch(`${API_BASE}/pharmacy/import-stock/`, { method: 'POST', headers: { ...(sessionStorage.getItem(ACCESS_KEY) ? { Authorization: `Bearer ${sessionStorage.getItem(ACCESS_KEY)}` } : {}) }, body: form })); },
+  checkoutPharmacy: (data) => request('/pharmacy/sales/', 'POST', data),
+  importStock: async (file) => {
+    const form = new FormData();
+    form.append('file', file);
+    const send = () => fetch(`${API_BASE}/pharmacy/import/`, {
+      method: 'POST',
+      headers: sessionStorage.getItem(ACCESS_KEY) ? { Authorization: `Bearer ${sessionStorage.getItem(ACCESS_KEY)}` } : {},
+      body: form,
+    });
+    let response = await send();
+    if (response.status === 401 && sessionStorage.getItem(REFRESH_KEY)) {
+      const refreshResponse = await fetch(`${API_BASE}/auth/refresh/`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh: sessionStorage.getItem(REFRESH_KEY) }),
+      });
+      if (refreshResponse.ok) {
+        const tokens = await refreshResponse.json();
+        sessionStorage.setItem(ACCESS_KEY, tokens.access);
+        if (tokens.refresh) sessionStorage.setItem(REFRESH_KEY, tokens.refresh);
+        response = await send();
+      }
+    }
+    return parseResponse(response);
+  },
   getMedicines: (params = {}) => request(`/medicines/${query(params)}`),
   getPOSInventory: async () => {
     const payload = await request('/pharmacy/pos-inventory/');
