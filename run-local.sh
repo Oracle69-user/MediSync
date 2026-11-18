@@ -52,7 +52,7 @@ start_hospital_backend() {
     if ! python3 manage.py shell -c "from django.contrib.auth.models import User; raise SystemExit(0 if User.objects.exists() else 1)"; then
       python3 manage.py seed_demo
     fi
-    exec env CORS_ALLOWED_ORIGINS="${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000},http://localhost:3001,http://127.0.0.1:3001" \
+    exec env CORS_ALLOWED_ORIGINS="${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000},http://localhost:3001,http://127.0.0.1:3001,http://localhost:3002,http://127.0.0.1:3002" \
       python3 manage.py runserver 127.0.0.1:8001
   ) &
   backend_pid=$!
@@ -93,10 +93,11 @@ start_frontend() {
 start_tunnel
 start_core_backend
 start_hospital_backend
-start_frontend 3000 "$ROOT_DIR/frontend" http://127.0.0.1:8000/api
+start_frontend 3000 "$ROOT_DIR/frontend" /api
+start_frontend 3002 "$ROOT_DIR/frontend" /api
 start_frontend 3001 "$ROOT_DIR/hospitalmanagement/frontend" http://127.0.0.1:8001/api
 
-echo "MediSync sign-in: http://localhost:3000"
+echo "MediSync sign-in: http://localhost:3000 or http://localhost:3002"
 echo "Hospital Management app: http://localhost:3001"
 echo "The MediSync sign-in page can route you into Hospital Management."
 echo "Press Ctrl+C to stop services started by this script."

@@ -17,7 +17,7 @@ Then start the app with:
 ./run-local.sh
 ```
 
-The script applies both database migrations, seeds fictional HMS accounts on first launch, starts both Django APIs (ports 8000 and 8001) and React apps (ports 3000 and 3001), and opens `ssh home` as an Ollama tunnel when the local Ollama endpoint is not already reachable. It reuses services already responding on those ports. Press Ctrl+C to stop services started by the script.
+The script applies both database migrations, seeds fictional HMS accounts on first launch, starts both Django APIs (ports 8000 and 8001), the main React app on ports 3000 and 3002, and the HMS React app on port 3001. It opens `ssh home` as an Ollama tunnel when the local Ollama endpoint is not already reachable. It reuses services already responding on those ports. Press Ctrl+C to stop services started by the script.
 
 For a fresh MediSync database, copy `backend/.env.example` to `backend/.env`, set a unique `DJANGO_SECRET_KEY` and generated `MEDISYNC_FIELD_ENCRYPTION_KEY`, then run `python3 backend/manage.py seed_demo_accounts` after the first launch. The launcher seeds the separate HMS demo users on first launch. Demo accounts are for local presentations only.
 
