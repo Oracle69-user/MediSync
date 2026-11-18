@@ -95,10 +95,17 @@ def patient_register(request):
 
 
 def list_users(request):
-    role = request.GET.get('role')
-    qs = UserProfile.objects.all()
-    if role:
-        qs = qs.filter(role=role)
+    # This endpoint exists for staff pickers; never expose patient profiles.
+    # Receptionists may only see doctors attached to their own hospital.
+    actor = get_request_user(request)
+    if not actor or actor.role not in {'doctor', 'receptionist'}:
+        return json_response({'error': 'Not authorized.'}, status=403)
+    qs = UserProfile.objects.filter(role='doctor')
+    if actor.role == 'receptionist':
+        hospital = receptionist_hospital(actor)
+        if not hospital:
+            return json_response({'error': 'Receptionist is not assigned to a hospital.'}, status=403)
+        qs = qs.filter(hospitals=hospital)
     return json_response([u.to_dict() for u in qs])
 
 

@@ -2,7 +2,7 @@ from django.contrib.auth.models import User
 from django.core.management.base import BaseCommand
 from django.db import transaction
 
-from hospital.models import Appointment, Consultation, DoctorAssignment, HospitalOrganization, Patient, Prescription, UserProfile
+from hospital.models import Appointment, Consultation, DoctorAssignment, HospitalOrganization, Patient, Pharmacy, Prescription, UserProfile
 
 
 class Command(BaseCommand):
@@ -57,6 +57,11 @@ class Command(BaseCommand):
             'role': 'pharmacist', 'title': 'Sam Chen', 'specialization': 'Pharmacy Services',
             'department': 'Inventory Management', 'avatar_initials': 'SC', 'avatar_tone': 'lavender', 'is_available': True,
         })
+
+        Pharmacy.objects.get_or_create(
+            license_number='MEDISYNC-DEMO-001',
+            defaults={'name': 'MeroPharma Demo Pharmacy', 'phone': '', 'address': '', 'is_active': True},
+        )
 
         # Keep support for the explicit optional sample dataset without touching other patients.
         patients = Patient.objects.filter(patient_id__in=['PT-2081', 'PT-2079', 'PT-2078', 'PT-2077', 'PT-2075', 'PT-2072'])

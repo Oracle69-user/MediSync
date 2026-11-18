@@ -604,6 +604,17 @@ class MedicineOrderItem(models.Model):
     purchase_price = models.DecimalField(max_digits=10, decimal_places=2, default=0)
 
 
+class PharmacyPayment(models.Model):
+    """Immutable payment entry for settling an order balance."""
+    METHOD_CHOICES = [('Cash', 'Cash'), ('Card', 'Card'), ('Online', 'Online')]
+
+    order = models.ForeignKey(MedicineOrder, on_delete=models.PROTECT, related_name='payments')
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    payment_method = models.CharField(max_length=20, choices=METHOD_CHOICES)
+    received_by = models.ForeignKey(UserProfile, null=True, blank=True, on_delete=models.SET_NULL, related_name='pharmacy_payments')
+    received_at = models.DateTimeField(auto_now_add=True)
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Batch-level Inventory, FIFO Dispensing & Smart Alert models
 # ─────────────────────────────────────────────────────────────────────────────

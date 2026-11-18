@@ -48,7 +48,7 @@ export function DoctorAssignmentModal({ patient, doctors, onClose, onAssign }) {
             <div>
               <strong style={{ fontSize: 13, color: 'var(--ink)' }}>{patient.name}</strong>
               <div style={{ fontSize: 10, color: 'var(--ink-soft)' }}>
-                {patient.id} · {patient.age} yrs · {patient.gender} · Condition: <b>{patient.condition || 'General'}</b>
+                {patient.id} · {patient.age} yrs · {patient.gender}
               </div>
             </div>
           </div>

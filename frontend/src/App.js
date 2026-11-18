@@ -285,11 +285,13 @@ function App() {
 
   const handleStartConsultation = async (patient) => {
     try {
+      const localNow = new Date();
+      const localDate = `${localNow.getFullYear()}-${String(localNow.getMonth() + 1).padStart(2, '0')}-${String(localNow.getDate()).padStart(2, '0')}`;
       const appointment = await api.createAppointment({
         patient_id: patient.id,
         doctor_id: currentUser.id,
-        date: new Date().toISOString().slice(0, 10),
-        time: new Date().toTimeString().slice(0, 5),
+        date: localDate,
+        time: localNow.toTimeString().slice(0, 5),
         reason: 'Consultation',
       });
       await handleStartAppointment(appointment);

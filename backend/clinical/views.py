@@ -220,7 +220,10 @@ def patient_rag_query(request):
         record_audit(request,'QUERY_PATIENT_RAG','PatientRecordChunk','no-sources',patient)
         return json_response({'patient_id':patient.patient_id,'answer':'The requested information is not available in the provided patient records.','sources':[]},status=200)
     try:
-        query_vector=embed_texts([question])[0]
+        vectors=embed_texts([question])
+        if not vectors or not vectors[0]:
+            raise RuntimeError('The local embedding service returned no query vector.')
+        query_vector=vectors[0]
         for chunk in chunks: chunk.embedding=loads(chunk.embedding)
         sources=hybrid_rank(question,query_vector,chunks)
         answer=generate_grounded_answer(question,sources)
@@ -290,7 +293,7 @@ def patient_record_summary(request):
             'uploaded_by': report.uploaded_by.title, 'is_synthetic': patient.is_synthetic,
         }
         report_records.append(row)
-        add_reference(source_id, row['record_date'], 'Medical report', report.title, json.dumps(row, ensure_ascii=False), f'/api/doctor/reports/{report.id}/document/')
+        add_reference(source_id, row['record_date'], 'Medical report', report.title, json.dumps(row, ensure_ascii=False), f'/doctor/reports/{report.id}/document/')
 
     if patient.condition and not context['conditions']:
         source_id = f'patient:{patient.patient_id}'
@@ -915,7 +918,7 @@ def doctor_patient_history(request, patient_id):
         'consultations': [c.to_dict() for c in consultations],
         'prescriptions': [p.to_dict() for p in prescriptions],
         'appointments': [a.to_dict() for a in appointments],
-        'reports': [{'id': r.id, 'title': r.title, 'report_type': r.report_type, 'recorded_at': r.recorded_at.isoformat(), 'uploaded_by': r.uploaded_by.title, 'document_url': f'/api/doctor/reports/{r.id}/document/'} for r in reports],
+        'reports': [{'id': r.id, 'title': r.title, 'report_type': r.report_type, 'recorded_at': r.recorded_at.isoformat(), 'uploaded_by': r.uploaded_by.title, 'document_url': f'/doctor/reports/{r.id}/document/'} for r in reports],
     })
 
 
