@@ -53,6 +53,20 @@ def _require_pharmacist(request):
     return req_user, None
 
 
+def _active_pharmacy():
+    pharmacy = Pharmacy.objects.filter(is_active=True).first()
+    if pharmacy:
+        return pharmacy
+    pharmacy, _ = Pharmacy.objects.get_or_create(
+        license_number='MEDISYNC-MAIN',
+        defaults={'name': 'MediSync Main Pharmacy', 'is_active': True},
+    )
+    if not pharmacy.is_active:
+        pharmacy.is_active = True
+        pharmacy.save(update_fields=['is_active'])
+    return pharmacy
+
+
 def _get_fifo_batches(medicine_id, quantity_needed, today):
     """
     FEFO (First-Expired-First-Out) batch selection.
@@ -248,8 +262,7 @@ def import_stock(request):
             parsed.append((row_num,row,expiry,purchase,selling,qty,minimum))
         except Exception as exc: errors.append({'row':row_num,'error':str(exc)})
     if errors: return json_response({'imported':0,'errors':errors}, status=400)
-    pharmacy = Pharmacy.objects.filter(is_active=True).first()
-    if not pharmacy: return json_response({'error':'Create an active pharmacy record before importing stock.'}, status=400)
+    pharmacy = _active_pharmacy()
     reference = f'XLS-{timezone.now():%Y%m%d%H%M%S}-{secrets.token_hex(3).upper()}'
     with transaction.atomic():
         purchase_record = MedicinePurchase.objects.create(pharmacy=pharmacy,created_by=pharmacist,reference=reference,supplier='Excel stock import',status='Received',received_at=timezone.now())
@@ -280,8 +293,7 @@ def pharmacy_checkout(request):
     method = data.get('payment_method')
     if method not in ['Cash','Card','Online','Credit/Due']: return json_response({'error':'Invalid payment method.'},status=400)
     if not lines: return json_response({'error':'Cart is empty.'},status=400)
-    pharmacy=Pharmacy.objects.filter(is_active=True).first()
-    if not pharmacy: return json_response({'error':'No active pharmacy configured.'},status=400)
+    pharmacy=_active_pharmacy()
     try:
         discount=Decimal(str(data.get('discount',0))); tax_rate=Decimal(str(data.get('tax_rate',0)))
         if not discount.is_finite() or not tax_rate.is_finite() or discount < 0 or tax_rate < 0: raise ValueError()
@@ -365,9 +377,7 @@ def pharmacy_sales(request):
             subtotal = sum((medicine.unit_price * quantity for medicine, quantity in resolved), Decimal('0.00')).quantize(Decimal('0.01'))
             if discount < 0 or discount > subtotal:
                 return json_response({'error': 'Discount must be between zero and the sale subtotal.'}, status=400)
-            pharmacy = Pharmacy.objects.filter(is_active=True).first()
-            if not pharmacy:
-                return json_response({'error': 'No active pharmacy configured.'}, status=400)
+            pharmacy = _active_pharmacy()
             sale = MedicineOrder.objects.create(bill_number=f"POS-{timezone.now():%y%m%d}-{secrets.token_hex(3).upper()}",
                                                 pharmacy=pharmacy, status='Paid', payment_method=payment_method,
                                                 customer_name=customer_name, subtotal=subtotal, discount=discount,
@@ -1061,6 +1071,8 @@ def pharmacy_fulfill_prescription(request, rx_id):
         # Pre-flight stock check — collect all failures before rejecting
         insufficient = []
         fifo_plans = {}  # medicine_id -> [(batch, qty)] or None for flat deduction
+        planned_batch_remaining = {}
+        planned_flat_remaining = {}
 
         needed_by_medicine = {}
         for item in items:
@@ -1089,9 +1101,11 @@ def pharmacy_fulfill_prescription(request, rx_id):
                     insufficient.append(f"{med.name} ({exc})")
             else:
                 # Fallback: flat Medicine.stock
-                if med.stock < needed:
-                    insufficient.append(f"{med.name} (required: {needed}, in stock: {med.stock})")
+                available = planned_flat_remaining.get(med.id, med.stock)
+                if available < needed:
+                    insufficient.append(f"{med.name} (required: {needed}, in stock: {available})")
                 else:
+                    planned_flat_remaining[med.id] = available - needed
                     fifo_plans[medicine_id] = None  # signal: use flat stock
 
         if insufficient:
@@ -1116,9 +1130,9 @@ def pharmacy_fulfill_prescription(request, rx_id):
                         batch.status = 'depleted'
                     batch.save(update_fields=['quantity_on_hand', 'status'])
 
-                    # Also keep flat stock in sync
-                    med.stock -= qty_take
+                    # Also keep flat stock in sync and record the running balance.
                     Medicine.objects.filter(pk=med.pk).update(stock=F('stock') - qty_take)
+                    med.stock -= qty_take
 
                     StockTransaction.objects.create(
                         medicine=med, transaction_type='DISPENSED',
@@ -1166,62 +1180,69 @@ def pharmacy_fulfill_prescription(request, rx_id):
 
 @csrf_exempt
 def pharmacy_deliver_prescription_item(request, rx_id, item_id):
+    """Dispense one prescription line and keep its parent status in sync."""
     if request.method != 'POST':
         return HttpResponseNotAllowed(['POST'])
     pharmacist, err = _require_pharmacist(request)
     if err:
         return err
+    today = timezone.localdate()
     with transaction.atomic():
         prescription = Prescription.objects.select_for_update().filter(pk=rx_id).first()
         item = PrescriptionItem.objects.select_for_update().select_related('medicine').filter(
-            pk=item_id, prescription_id=rx_id
+            pk=item_id, prescription_id=rx_id,
         ).first()
         if not prescription or not item:
             return json_response({'error': 'Prescription item not found.'}, status=404)
-        if prescription.status not in ('Pending', 'Partially Dispensed'):
-            return json_response({'error': 'This prescription is already complete.'}, status=400)
-        quantity = item.quantity_prescribed - item.quantity_dispensed
-        if quantity <= 0:
-            return json_response({'error': 'This prescription item is already delivered.'}, status=400)
-        medicine = Medicine.objects.select_for_update().get(pk=item.medicine_id)
-        today = timezone.localdate()
+        if prescription.status in ('Dispensed', 'Cancelled'):
+            return json_response({'error': f"Cannot dispense a {prescription.status.lower()} prescription."}, status=400)
+        remaining = item.quantity_prescribed - item.quantity_dispensed
+        if remaining <= 0:
+            return json_response({'error': 'This prescription item is already fully dispensed.'}, status=400)
+        medicine = Medicine.objects.select_for_update().filter(pk=item.medicine_id).first()
         if medicine.is_expired:
             return json_response({'error': f'{medicine.name} is expired.'}, status=400)
         has_batches = MedicineBatch.objects.filter(
-            medicine=medicine, status='active', expiry_date__gte=today, quantity_on_hand__gt=0
+            medicine=medicine, status='active', expiry_date__gte=today, quantity_on_hand__gt=0,
         ).exists()
         try:
-            plan = _get_fifo_batches(medicine.id, quantity, today) if has_batches else None
+            plan = _get_fifo_batches(medicine.id, remaining, today) if has_batches else None
         except ValueError as exc:
             return json_response({'error': str(exc)}, status=400)
-        if not has_batches and medicine.stock < quantity:
+        if plan is None and medicine.stock < remaining:
             return json_response({'error': f'Insufficient stock for {medicine.name}.'}, status=400)
         if plan:
-            for batch, amount in plan:
-                batch.quantity_on_hand -= amount
+            for batch, quantity in plan:
+                batch.quantity_on_hand -= quantity
                 if batch.quantity_on_hand == 0:
                     batch.status = 'depleted'
                 batch.save(update_fields=['quantity_on_hand', 'status'])
-        medicine.stock -= quantity
-        medicine.save(update_fields=['stock', 'updated_at'])
-        item.quantity_dispensed += quantity
+                medicine.stock -= quantity
+                StockTransaction.objects.create(
+                    medicine=medicine, transaction_type='DISPENSED', quantity_changed=-quantity,
+                    balance_after=medicine.stock, reference=f'Prescription {prescription.prescription_number}',
+                    user=pharmacist, notes=f'Batch {batch.batch_number} dispensed to {prescription.patient.name}',
+                )
+            medicine.save(update_fields=['stock', 'updated_at'])
+        else:
+            medicine.stock -= remaining
+            medicine.save(update_fields=['stock', 'updated_at'])
+            StockTransaction.objects.create(
+                medicine=medicine, transaction_type='DISPENSED', quantity_changed=-remaining,
+                balance_after=medicine.stock, reference=f'Prescription {prescription.prescription_number}',
+                user=pharmacist, notes=f'Dispensed to {prescription.patient.name}',
+            )
+        item.quantity_dispensed += remaining
         item.save(update_fields=['quantity_dispensed'])
-        StockTransaction.objects.create(
-            medicine=medicine, transaction_type='DISPENSED', quantity_changed=-quantity,
-            balance_after=medicine.stock, reference=f'Prescription {prescription.prescription_number}',
-            user=pharmacist, notes=f'Delivered {item.medicine.name} to {prescription.patient.name}'
-        )
-        remaining = prescription.items.filter(quantity_dispensed__lt=F('quantity_prescribed')).exists()
-        prescription.status = 'Partially Dispensed' if remaining else 'Dispensed'
-        if not remaining:
+        remaining_items = prescription.items.filter(quantity_dispensed__lt=models.F('quantity_prescribed')).exists()
+        prescription.status = 'Partially Dispensed' if remaining_items else 'Dispensed'
+        if not remaining_items:
             prescription.dispensed_at = timezone.now()
             prescription.dispensed_by = pharmacist
-            prescription.save(update_fields=['status', 'dispensed_at', 'dispensed_by'])
-        else:
-            prescription.save(update_fields=['status'])
+        prescription.save(update_fields=['status', 'dispensed_at', 'dispensed_by', 'updated_at'])
         _trigger_stock_alerts(medicine)
-        record_audit(request, 'DELIVER_PRESCRIPTION_ITEM', 'PrescriptionItem', item.id, prescription.patient)
-    return json_response({'prescription': prescription.to_dict(), 'item': item.to_dict()})
+        record_audit(request, 'DISPENSE_PRESCRIPTION_ITEM', 'PrescriptionItem', item.id, prescription.patient)
+    return json_response({'message': 'Prescription item dispensed.', 'item': item.to_dict(), 'prescription': prescription.to_dict()})
 
 
 # ─────────────────────────────────────────────────────────────────────────────

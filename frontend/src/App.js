@@ -5,6 +5,7 @@ import { Icon, Avatar, Status } from './components/common';
 import { LoginPage } from './components/LoginPage';
 import { ReceptionPortal } from './components/ReceptionPortal';
 import { DoctorPortal } from './components/DoctorPortal';
+import { PatientConsultationDirectory } from './components/PatientConsultationDirectory';
 import { PharmacyPortal } from './components/PharmacyPortal';
 import { DoctorAssignmentModal } from './components/DoctorAssignmentModal';
 import { AddPatientModal } from './components/AddPatientModal';
@@ -15,7 +16,6 @@ import { RestockModal } from './components/RestockModal';
 import { PatientPortal } from './components/PatientPortal';
 import { HospitalPortal } from './components/HospitalPortal';
 import { PharmacyCheckout } from './components/PharmacyCheckout';
-import { PatientConsultationDirectory } from './components/PatientConsultationDirectory';
 
 const toInputTime = (value = '') => {
   const match = value.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);

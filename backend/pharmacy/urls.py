@@ -16,9 +16,10 @@ urlpatterns = [
     path('pharmacy/pos-inventory/', endpoint(views.pharmacy_pos_inventory, ['GET']), name='pharmacy_pos_inventory'),
     path('pharmacy/customers/', endpoint(views.pharmacy_customers, ['GET']), name='pharmacy_customers'),
     path('pharmacy/commerce/', endpoint(views.pharmacy_commerce, ['GET']), name='pharmacy_commerce'),
-    path('pharmacy/import-template/', views.import_template, name='pharmacy_import_template'),
+    path('pharmacy/import-template/', endpoint(views.import_template, ['GET']), name='pharmacy_import_template'),
     path('pharmacy/import-stock/', endpoint(views.import_stock, ['POST']), name='pharmacy_import_stock'),
     path('pharmacy/checkout/', endpoint(views.pharmacy_checkout, ['POST']), name='pharmacy_checkout'),
+    # Compatibility routes used by the sales and stock-import screens.
     path('pharmacy/sales/', endpoint(views.pharmacy_sales, ['GET', 'POST']), name='pharmacy_sales'),
     path('pharmacy/import/', endpoint(views.pharmacy_bulk_import, ['POST']), name='pharmacy_bulk_import'),
     path('pharmacy/purchases/', endpoint(views.pharmacy_purchases, ['GET', 'POST']), name='pharmacy_purchases'),

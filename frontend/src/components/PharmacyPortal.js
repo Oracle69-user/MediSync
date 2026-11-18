@@ -21,6 +21,7 @@ export function PharmacyPortal({
   onOpenEditMedicine,
   onDeleteMedicine,
   onFulfillPrescription,
+  onDeliverPrescriptionItem,
   onResolveAlert,
   onRunScan,
   notify,
@@ -38,6 +39,7 @@ export function PharmacyPortal({
   const [rxStatusFilter, setRxStatusFilter] = useState('All');
   const [alertSeverityFilter, setAlertSeverityFilter] = useState('All');
   const [fulfillingId, setFulfillingId] = useState(null);
+  const [deliveringItemId, setDeliveringItemId] = useState(null);
   const [deliveryError, setDeliveryError] = useState('');
   const [resolvingId, setResolvingId] = useState(null);
   const [scanning, setScanning] = useState(false);
@@ -71,6 +73,19 @@ export function PharmacyPortal({
   const categories = ['All', 'Antibiotics', 'Cardiovascular', 'Diabetes', 'Allergy', 'Analgesics', 'Respiratory'];
 
   /* ── Handlers ───────────────────────────────────────────────────── */
+  const handleDeliverItem = async (prescriptionId, itemId) => {
+    setDeliveringItemId(itemId);
+    setDeliveryError('');
+    try {
+      await onDeliverPrescriptionItem(prescriptionId, itemId);
+      notify('Prescription item dispensed successfully');
+    } catch (err) {
+      setDeliveryError(err.message || 'Could not dispense this prescription item.');
+    } finally {
+      setDeliveringItemId(null);
+    }
+  };
+
   const handleDispense = async (rx) => {
     setFulfillingId(rx.id);
     setDeliveryError('');
@@ -425,6 +440,7 @@ export function PharmacyPortal({
                           <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 4, paddingTop: 4, borderTop: '1px solid #f0f3f0' }}>
                             <span>Prescribed: <b>{item.quantity_prescribed} units</b></span>
                             <span>Dispensed: <b>{item.quantity_dispensed} units</b></span>
+                            {['Pending', 'Partially Dispensed'].includes(p.status) && item.quantity_dispensed < item.quantity_prescribed && <button type="button" className="soft-button" onClick={() => handleDeliverItem(p.id, item.id)} disabled={deliveringItemId === item.id}>{deliveringItemId === item.id ? 'Dispensing…' : 'Deliver item'}</button>}
                           </div>
                         </div>
                       ))}
