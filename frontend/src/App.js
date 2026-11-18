@@ -52,7 +52,6 @@ function App() {
   const [medicines, setMedicines] = useState([]);
   const [doctors, setDoctors] = useState([]);
   const [prescriptions, setPrescriptions] = useState([]);
-  const [pharmacyPurchases, setPharmacyPurchases] = useState([]);
   const [receptionOverview, setReceptionOverview] = useState(null);
   const [doctorDashboard, setDoctorDashboard] = useState(null);
   const [pharmacyDashboard, setPharmacyDashboard] = useState(null);
@@ -455,7 +454,6 @@ function App() {
     Prescriptions: 'Prescriptions',
     Profile: 'Profile & settings',
     Reception: 'Reception desk',
-    Dashboard: 'Dashboard',
     POS: 'Point of Sale',
     Inventory: 'Inventory',
     Purchase: 'Purchase',
@@ -887,8 +885,6 @@ function App() {
 
           {currentUser.role === 'pharmacist' && ['Dashboard', 'POS', 'POS / Sales', 'Inventory', 'Purchase', 'Purchase / Vendors', 'Customers / Due', 'Reports', 'Cash Management', 'Users & Settings', 'Prescriptions', 'Stock movements', 'Excel import'].includes(active) && (
             <PharmacyPortal
-              section={active}
-              onNavigate={setActive}
               dashboard={pharmacyDashboard}
               currentUser={currentUser}
               medicines={medicines}
@@ -912,7 +908,6 @@ function App() {
               notify={notify}
               theme={dashboardTheme}
               activeView={pharmacyView}
-              onNavigate={setPharmacyView}
               onOpenPOS={openPharmacyPOS}
               onCheckout={handlePharmacyCheckout}
               onImportStock={handleStockImport}

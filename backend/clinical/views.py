@@ -17,7 +17,7 @@ from hospital.models import (UserProfile, Patient, DoctorAssignment, Appointment
 from hospital.fields import _cipher
 from hospital.serializers import PatientRegistrationSerializer, AppointmentInputSerializer, AppointmentUpdateInputSerializer, ConsultationInputSerializer, PrescriptionInputSerializer
 from hospital.api.common import json_response, get_request_user, parse_body, patient_accessible_by_doctor, patient_has_active_doctor_session, record_audit, patient_payload, receptionist_hospital, assignment_payload, appointment_payload
-from .rag import parse_document, section_chunks, embed_texts, hybrid_rank, generate_grounded_answer, generate_clinical_summary
+from .rag import parse_document, section_chunks, embed_texts, hybrid_rank, generate_grounded_answer, generate_clinical_summary, generate_brief_summary, concise_sentence
 
 
 def _rag_patient(patient_key):
@@ -376,6 +376,34 @@ def patient_record_summary(request):
     if not consultation_records and not context['lab_results'] and not report_records and not sources:
         missing.append('No previous consultations, laboratory results, or reports are recorded.')
     summary['missing_information']=list(dict.fromkeys(missing))
+    if not summary['brief_summary']['text']:
+        fallback_rows = []
+        for field in (
+            'important_clinical_highlights', 'historical_changes',
+            'relevant_medical_history', 'important_lab_findings',
+            'previous_diagnoses', 'active_conditions',
+        ):
+            fallback_rows = [
+                row for row in summary[field]
+                if 'record excerpt:' not in row['text'].casefold()
+            ]
+            if fallback_rows:
+                break
+        if fallback_rows:
+            selected = fallback_rows[:2]
+            try:
+                ai_brief = generate_brief_summary(selected, references)
+            except RuntimeError:
+                ai_brief = {'text': '', 'source_references': []}
+            if ai_brief['text']:
+                summary['brief_summary'] = ai_brief
+            else:
+                summary['brief_summary'] = {
+                    'text': concise_sentence('; '.join(row['text'].rstrip('. ') for row in selected)),
+                    'source_references': list(dict.fromkeys(
+                        ref for row in selected for ref in row['source_references']
+                    )),
+                }
     citations=references
     record_audit(request,'SUMMARIZE_PATIENT_RECORD','PatientRecordChunk',patient.patient_id,patient)
     return json_response({'patient_id':patient.patient_id,'summary':summary,'sources':citations},status=200)

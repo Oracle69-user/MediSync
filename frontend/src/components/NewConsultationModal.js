@@ -3,6 +3,7 @@ import { Icon, Avatar } from './common';
 import { api } from '../api';
 
 export function NewConsultationModal({ patient, medicines = [], appointment = null, patientHistory = null, sessionId = null, onClose, onSave }) {
+  const appointmentId = appointment?.id;
   const [symptoms, setSymptoms] = useState('');
   const [diagnosis, setDiagnosis] = useState(patient?.condition || '');
   const [treatment, setTreatment] = useState('');
@@ -23,7 +24,7 @@ export function NewConsultationModal({ patient, medicines = [], appointment = nu
   const [summaryError, setSummaryError] = useState('');
 
   useEffect(() => {
-    if (!patient?.id || !appointment) return;
+    if (!patient?.id || !appointmentId) return;
     let mounted = true;
     setSummaryLoading(true);
     setSummaryError('');
@@ -32,7 +33,7 @@ export function NewConsultationModal({ patient, medicines = [], appointment = nu
       .catch((err) => { if (mounted) setSummaryError(err.message || 'Could not load the AI history summary.'); })
       .finally(() => { if (mounted) setSummaryLoading(false); });
     return () => { mounted = false; };
-  }, [patient?.id, appointment?.id]);
+  }, [patient?.id, appointmentId]);
 
   if (!patient) return null;
 
@@ -117,6 +118,13 @@ export function NewConsultationModal({ patient, medicines = [], appointment = nu
           {clinicalSummary && <>
             {clinicalSummary.is_synthetic && <p role="note"><strong>SYNTHETIC / FICTIONAL TEST PATIENT.</strong> All medical information below is demonstration data.</p>}
             {clinicalSummary.requires_doctor_review && <p><strong>For clinician review.</strong> This summary supports review and does not diagnose or prescribe.</p>}
+            {clinicalSummary.brief_summary?.text && <div className="clinical-history-brief" aria-label="AI history summary">
+              <strong>AI history summary</strong>
+              <p>{clinicalSummary.brief_summary.text} {clinicalSummary.brief_summary.source_references?.map((ref) => {
+                const source = clinicalSummary.source_references?.find((row) => row.id === ref);
+                return source ? <small key={ref}> · {source.record_date || 'Date not recorded'} · {source.source_name}</small> : null;
+              })}</p>
+            </div>}
             {clinicalSummary.missing_information?.map((item, i) => <p key={`missing-${i}`}>{typeof item === 'string' ? item : item.text}</p>)}
             {['relevant_medical_history', 'historical_changes', 'important_clinical_highlights', 'important_lab_findings', 'items_for_doctor_review'].map((field) => clinicalSummary[field]?.length > 0 && <div key={field}>
               <strong>{field.replaceAll('_', ' ')}</strong>

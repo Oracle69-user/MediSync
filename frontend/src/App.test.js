@@ -16,7 +16,7 @@ function mockApi(user = doctor) {
   const medicines = [{ id: 3, name: 'Amoxicillin', detail: '500mg · Capsules', category: 'Antibiotics', stock: 20, min_threshold: 5, price: '$12.50', unit_price: 12.5, status: 'In stock', expiry_date: '2027-05-20' }];
   let authenticatedUser = user;
   global.fetch = jest.fn(async (url, options = {}) => {
-    const path = String(url).replace(/^.*:8000\/api/, '');
+    const path = String(url).replace(/^(?:https?:\/\/[^/]+)?\/api/, '');
     const data = typeof options.body === 'string' ? JSON.parse(options.body) : {};
     let result = {};
     let status = 200;

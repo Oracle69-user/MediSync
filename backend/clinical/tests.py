@@ -63,6 +63,7 @@ class RagUtilityTests(SimpleTestCase):
     @patch('clinical.rag._post_json')
     def test_structured_summary_filters_invalid_citations_and_hallucinated_values(self, post_json):
         generated = {
+            'brief_summary': {'text': 'History includes HbA1c 7.1%.', 'source_references': ['r1']},
             'active_conditions': [
                 {'text': 'Hypertension', 'source_references': ['r1']},
                 {'text': 'Unreferenced condition', 'source_references': ['unknown']},
@@ -73,12 +74,66 @@ class RagUtilityTests(SimpleTestCase):
             ],
         }
         post_json.return_value = {'message': {'content': json.dumps(generated)}}
-        refs = [{'id': 'r1', 'excerpt': 'Hypertension and HbA1c 7.1%'}]
+        refs = [{'id': 'r1', 'excerpt': '{"name":"Hypertension","analyte":"HbA1c","value":"7.1","unit":"%"}'}]
         result = rag.generate_clinical_summary('PT-1', {}, refs)
         self.assertEqual(result['patient_id'], 'PT-1')
+        self.assertEqual(result['brief_summary'], {'text': 'History includes HbA1c 7.1%.', 'source_references': ['r1']})
         self.assertEqual(result['active_conditions'], [{'text': 'Hypertension', 'source_references': ['r1']}])
         self.assertEqual(result['important_lab_findings'], [{'text': 'HbA1c 7.1%', 'source_references': ['r1']}])
         self.assertTrue(result['requires_doctor_review'])
+
+    @patch.dict(os.environ, {'MEDISYNC_RAG_LLM_PROVIDER': 'ollama'})
+    @patch('clinical.rag._post_json')
+    def test_brief_summary_rejects_unverified_measurements(self, post_json):
+        post_json.return_value = {'message': {'content': json.dumps({
+            'brief_summary': {'text': 'HbA1c was 9.9%.', 'source_references': ['r1']},
+        })}}
+        result = rag.generate_clinical_summary('PT-1', {}, [{'id': 'r1', 'excerpt': 'HbA1c was 7.1%.'}])
+        self.assertEqual(result['brief_summary'], {'text': '', 'source_references': []})
+
+    @patch.dict(os.environ, {'MEDISYNC_RAG_LLM_PROVIDER': 'ollama'})
+    @patch('clinical.rag._post_json')
+    def test_brief_summary_falls_back_to_cited_ai_history_when_model_omits_it(self, post_json):
+        post_json.return_value = {'message': {'content': json.dumps({
+            'relevant_medical_history': [
+                {'text': 'Past visits document elevated blood pressure.', 'source_references': ['r1']},
+                {'text': 'The latest note records follow-up of glucose.', 'source_references': ['r2']},
+            ],
+        })}}
+        result = rag.generate_clinical_summary('PT-1', {}, [
+            {'id': 'r1', 'excerpt': 'Blood pressure elevated.'},
+            {'id': 'r2', 'excerpt': 'Glucose follow-up.'},
+        ])
+        self.assertEqual(
+            result['brief_summary'],
+            {'text': 'Past visits document elevated blood pressure.', 'source_references': ['r1', 'r2']},
+        )
+
+    @patch.dict(os.environ, {
+        'MEDISYNC_RAG_LLM_PROVIDER': 'ollama',
+        'MEDISYNC_RAG_LLM_MODEL': 'qwen3.5:9b',
+    })
+    @patch('clinical.rag._post_json', return_value={'message': {'content': json.dumps({
+        'text': 'Past records note elevated blood pressure and HbA1c 6.6%.',
+        'source_references': ['lab:1'],
+    })}})
+    def test_brief_summary_uses_ollama_and_keeps_valid_citations(self, post_json):
+        result = rag.generate_brief_summary(
+            [{'source_references': ['lab:1']}],
+            [{'id': 'lab:1', 'record_date': '2026-11-05', 'document_type': 'Lab', 'excerpt': '{"bp":"high","analyte":"HbA1c","value":"6.6","unit":"%"}'}],
+        )
+        self.assertEqual(result, {
+            'text': 'Past records note elevated blood pressure and HbA1c 6.6%.',
+            'source_references': ['lab:1'],
+        })
+        self.assertEqual(post_json.call_args.args[1]['model'], 'qwen3.5:9b')
+
+    def test_concise_sentence_keeps_one_sentence_and_limits_length(self):
+        self.assertEqual(
+            rag.concise_sentence('Past records note high blood pressure. HbA1c is 6.6%.'),
+            'Past records note high blood pressure.',
+        )
+        self.assertLessEqual(len(rag.concise_sentence('word ' * 50).split()), 35)
 
     def test_empty_summary_does_not_call_model(self):
         with patch('clinical.rag._post_json') as post_json:

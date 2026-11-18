@@ -30,7 +30,7 @@ export function PharmacyPortal({
 }) {
   const [subTab, setSubTab] = useState('inventory');
   const view=activeView;
-  React.useEffect(() => {
+  useEffect(() => {
     const tabs = { Inventory: 'inventory', 'POS / Sales': 'prescriptions', 'Purchase / Vendors': 'inventory', 'Excel import': 'inventory', 'Customers / Due': 'customers', Reports: 'movements', 'Cash Management': 'cash', 'Users & Settings': 'settings', Dashboard: 'inventory' };
     setSubTab(tabs[activeView] || 'inventory');
   }, [activeView]);

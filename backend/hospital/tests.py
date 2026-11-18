@@ -222,6 +222,15 @@ class HospitalSystemTests(TestCase):
             content_type='application/json', **self.auth(self.rec_token),
         )
         self.assertEqual(assignment.status_code, 200)
+        appointment = self.client.post('/api/appointments/', {
+            'patient_id': patient.patient_id, 'doctor_id': self.doc.id,
+            'date': (timezone.localdate() + timedelta(days=1)).isoformat(),
+            'time': '10:30', 'reason': 'Synthetic history review',
+        }, content_type='application/json', **self.auth(self.rec_token))
+        self.assertEqual(appointment.status_code, 201, appointment.content)
+        self.assertEqual(appointment.json()['status'], 'Scheduled')
+        doctor_appointments = self.client.get('/api/appointments/', **self.auth(self.doc_token))
+        self.assertTrue(any(row['id'] == appointment.json()['id'] for row in doctor_appointments.json()))
         session = self.client.post(
             f'/api/doctor/patients/{patient.patient_id}/sessions/', {},
             content_type='application/json', **self.auth(self.doc_token),
@@ -239,6 +248,8 @@ class HospitalSystemTests(TestCase):
         self.assertEqual(summary_response.status_code, 200)
         self.assertEqual(len(summary_response.json()['summary']['active_conditions']), 4)
         self.assertTrue(summary_response.json()['summary']['is_synthetic'])
+        self.assertTrue(summary_response.json()['summary']['brief_summary']['text'])
+        self.assertTrue(summary_response.json()['summary']['brief_summary']['source_references'])
 
     @patch('clinical.views.embed_texts', return_value=[[0.1, 0.2, 0.3]])
     def test_uploaded_report_is_encrypted_and_doctor_authorized(self, _embed):
@@ -319,12 +330,16 @@ class HospitalSystemTests(TestCase):
         UserProfile.objects.create(user=patient_user, role='patient', title=self.patient.name)
         self.patient.user = patient_user
         self.patient.save()
+        patient_token = str(RefreshToken.for_user(patient_user).access_token)
+        Patient.objects.create(patient_id='PT-OTHER-OWNER', name='Other Owner', age=39, gender='Other')
+        own_records = self.client.get('/api/patients/', **self.auth(patient_token))
+        self.assertEqual(own_records.status_code, 200)
+        self.assertEqual([row['id'] for row in own_records.json()], [self.patient.patient_id])
         other_user = User.objects.create_user('dr.other', password='doctor-password-2')
         other = UserProfile.objects.create(user=other_user, role='doctor', title='Dr. Other')
         other_token = str(RefreshToken.for_user(other_user).access_token)
         endpoint = f'/api/doctor/patients/{self.patient.patient_id}/history/'
         self.assertEqual(self.client.get(endpoint, **self.auth(other_token)).status_code, 403)
-        patient_token = str(RefreshToken.for_user(patient_user).access_token)
         grant = self.client.post(f'/api/patients/{self.patient.patient_id}/consents/', {
             'doctor_id': other.id, 'purpose': 'Referral'
         }, content_type='application/json', **self.auth(patient_token))
